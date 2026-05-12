@@ -1,6 +1,8 @@
 // controllers/authController.js - Controlador de Autenticación (Contrato v1.0)
-const User = require('../models/User');
-const Empresa = require('../models/Empresa');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const User = require('../models-pg/User');
+const Empresa = require('../models-pg/Empresa');
+
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
@@ -8,9 +10,9 @@ const jwt = require('jsonwebtoken');
 const generarToken = (user) => {
   return jwt.sign(
     { 
-      id: user._id, 
+      id: user.id || user._id, 
       rol: user.rol, 
-      empresaId: user.empresaId 
+      empresaId: user.empresaId || user.empresa_id 
     },
     process.env.JWT_SECRET || 'secreta',
     { expiresIn: '24h' }
@@ -18,16 +20,20 @@ const generarToken = (user) => {
 };
 
 // Helper para formatear respuesta de usuario según contrato
+// Normaliza la respuesta tanto si viene de MongoDB como de PostgreSQL
 const formatUserResponse = (user, empresa = null) => {
+  // Normalizar IDs (PostgreSQL usa 'id', MongoDB usa '_id')
+  const userId = user._id || user.id;
+  
   const userData = {
-    _id: user._id,
+    _id: userId,
     nombre: user.nombre,
     email: user.email,
     rol: user.rol,
-    empresaId: user.empresaId,
-    fotoUrl: user.fotoUrl,
+    empresaId: user.empresaId || user.empresa_id,
+    fotoUrl: user.fotoUrl || user.foto_url,
     perfil: user.perfil,
-    configuracion: user.configuracion
+    configuracion: user.configuracion || user.configuracion_notificaciones
   };
 
   // Si hay empresa, incluirla en la respuesta (para login)
@@ -64,29 +70,29 @@ exports.register = async (req, res) => {
         code: "EMPRESA_NOT_FOUND"
       });
     }
-
+    
     // Verificar si usuario existe
-    const usuarioExistente = await User.findOne({ email });
+    const usuarioExistente = await User.findByEmail(email);
+    
     if (usuarioExistente) {
       return res.status(409).json({ 
         error: "El email ya está registrado",
         code: "EMAIL_EXISTS"
       });
     }
-
-    // Crear usuario
-    const nuevoUsuario = new User({
+    
+    // Crear usuario en PostgreSQL
+    const nuevoUsuario = await User.create({
       nombre,
       email,
-      password,
+      password: bcrypt.hashSync(password, 10), // Hashear contraseña aquí
       rol: rol || 'empleado',
-      empresaId
+      empresaId: empresaId,
+      isActive: true
     });
-
-    await nuevoUsuario.save();
-
-    // Incrementar contador de usuarios de la empresa
-    await empresa.incrementarContador('usuarios');
+    
+    // Incrementar contador en PostgreSQL
+    await Empresa.incrementarUsado(empresaId, 'usuarios');
 
     // Generar token
     const token = generarToken(nuevoUsuario);
@@ -113,8 +119,8 @@ exports.login = async (req, res) => {
     const { email, password } = req.body;
     console.log("🔐 Intento de login para:", email);
 
-    // Buscar usuario con populate de empresa
-    const usuario = await User.findOne({ email });
+    // Buscar usuario
+    const usuario = await User.findByEmail(email);
     if (!usuario) {
       return res.status(401).json({ 
         error: "Credenciales inválidas",
@@ -123,7 +129,7 @@ exports.login = async (req, res) => {
     }
 
     // Verificar si usuario está activo
-    if (!usuario.activo) {
+    if (!usuario.is_active) {
       return res.status(401).json({ 
         error: "Usuario desactivado. Contacte al administrador.",
         code: "USER_INACTIVE"
@@ -131,7 +137,15 @@ exports.login = async (req, res) => {
     }
 
     // Verificar contraseña
-    const esValida = await bcrypt.compare(password, usuario.password);
+    const passwordHash = usuario.password;
+    if (!passwordHash) {
+      return res.status(500).json({ 
+        error: "Error interno del servidor",
+        code: "SERVER_ERROR",
+        detalle: "Usuario sin contraseña"
+      });
+    }
+    const esValida = await bcrypt.compare(password, passwordHash);
     if (!esValida) {
       return res.status(401).json({ 
         error: "Credenciales inválidas",
@@ -142,26 +156,34 @@ exports.login = async (req, res) => {
     // Buscar información de la empresa (excepto para SuperAdmin)
     let empresa = null;
     
-    if (usuario.rol === 'superadmin' && usuario.empresaId === 'SISTEMA_GLOBAL') {
-      console.log("   � SuperAdmin detectado - sin empresa requerida");
+    if (usuario.rol === 'superadmin' && usuario.empresa_id === 'SISTEMA_GLOBAL') {
+      console.log("   🏢 SuperAdmin detectado - sin empresa requerida");
     } else {
-      console.log("�🔍 Buscando empresa para usuario:", usuario.email);
-      console.log("   empresaId del usuario:", usuario.empresaId);
+      console.log("🔍 Buscando empresa para usuario:", usuario.email);
+      console.log("   empresaId del usuario:", usuario.empresa_id);
       
-      empresa = await Empresa.findByEmpresaId(usuario.empresaId);
+      // Buscar empresa - el usuario tiene empresa_id numérico (14) pero empresa usa empresa_id string ("demo-empresa")
+      // Primero buscar por ID para obtener el registro completo
+      const empresaPorId = await Empresa.findById(usuario.empresa_id);
+      if (empresaPorId) {
+        empresa = empresaPorId;
+      } else {
+        // Si no encuentra por ID, buscar por empresa_id string
+        empresa = await Empresa.findByEmpresaId(usuario.empresa_id);
+      }
       console.log("   Resultado búsqueda:", empresa ? `✅ ${empresa.nombre}` : "❌ No encontrada");
       
       if (!empresa) {
         // Verificar todas las empresas disponibles
-        const todasEmpresas = await Empresa.find({}).select('empresaId nombre');
-        console.log("   Empresas disponibles:", todasEmpresas.map(e => e.empresaId));
+        const todasEmpresas = await Empresa.findAll();
+        console.log("   Empresas disponibles:", todasEmpresas.map(e => e.empresa_id));
         
         return res.status(404).json({ 
           error: "Empresa asociada no encontrada",
           code: "EMPRESA_NOT_FOUND",
           debug: {
-            usuarioEmpresaId: usuario.empresaId,
-            empresasDisponibles: todasEmpresas.map(e => e.empresaId)
+            usuarioEmpresaId: usuario.empresa_id,
+            empresasDisponibles: todasEmpresas.map(e => e.empresa_id)
           }
         });
       }
@@ -177,7 +199,7 @@ exports.login = async (req, res) => {
     }
 
     // Actualizar último acceso
-    await usuario.actualizarUltimoAcceso();
+    await User.update(usuario.id, { ultimo_acceso: new Date() });
 
     // Generar token
     const token = generarToken(usuario);
@@ -204,7 +226,8 @@ exports.login = async (req, res) => {
 exports.verify = async (req, res) => {
   try {
     // El middleware verifyToken ya adjuntó el usuario
-    const usuario = await User.findById(req.user._id).select('-password');
+    const userId = req.user._id || req.user.id;
+    const usuario = await User.findById(userId);
     
     if (!usuario) {
       return res.status(404).json({ 
@@ -214,7 +237,7 @@ exports.verify = async (req, res) => {
     }
 
     // Buscar empresa
-    const empresa = await Empresa.findByEmpresaId(usuario.empresaId);
+    const empresa = await Empresa.findByEmpresaId(usuario.empresa_id);
 
     res.json({
       exito: true,

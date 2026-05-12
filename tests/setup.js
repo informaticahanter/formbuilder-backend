@@ -1,24 +1,37 @@
 // Configuración global para pruebas
 const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 
-let mongoConnection;
+// Mockear conectarDB antes de importar nada para evitar que el servidor se conecte solo
+jest.mock('../config/db', () => jest.fn());
+
+let mongoServer;
 
 beforeAll(async () => {
+  // Iniciar servidor en memoria
+  mongoServer = await MongoMemoryServer.create();
+  const mongoUri = mongoServer.getUri();
+  
+  // Establecer la URI para que conectarDB la use
+  process.env.MONGO_URI = mongoUri;
+  
   // Cerrar conexión existente si hay una
   if (mongoose.connection.readyState !== 0) {
-    await mongoose.connection.close();
+    await mongoose.disconnect();
   }
   
-  // Conectar a base de datos de prueba
-  const mongoUri = process.env.MONGO_TEST_URI || 'mongodb://localhost:27017/formbuilder_test';
-  mongoConnection = await mongoose.connect(mongoUri);
+  // Conectar a base de datos de prueba en memoria
+  await mongoose.connect(mongoUri);
 });
 
 afterAll(async () => {
   // Limpiar y cerrar conexión
   if (mongoose.connection.readyState !== 0) {
-    await mongoose.connection.db.dropDatabase();
-    await mongoose.connection.close();
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  }
+  if (mongoServer) {
+    await mongoServer.stop();
   }
 });
 

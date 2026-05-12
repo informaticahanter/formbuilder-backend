@@ -1,7 +1,12 @@
+require('dotenv').config();
+const isPostgres = process.env.USE_POSTGRES === 'postgres';
+
 // controllers/respuestaController.js - Controlador de Respuestas (Contrato v1.0)
-const Respuesta = require('../models/Respuesta');
-const Formulario = require('../models/Formulario');
-const Empresa = require('../models/Empresa');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const Respuesta = require('../models-pg/Respuesta');
+const Formulario = require('../models-pg/Formulario');
+const Empresa = require('../models-pg/Empresa');
+
 const fs = require('fs');
 const path = require('path');
 
@@ -17,7 +22,8 @@ exports.crearRespuesta = async (req, res) => {
   try {
     // 1. Extraer metadatos del FormData
     const { empresaId, formularioId, datos } = req.body;
-    const usuarioId = req.user._id;
+    const { Respuesta, isPostgres } = getModels();
+    const usuarioId = req.user._id || req.user.id;
 
     console.log('📥 Creando respuesta:', { empresaId, formularioId, usuarioId });
 
@@ -41,11 +47,23 @@ exports.crearRespuesta = async (req, res) => {
     }
 
     // 3. Verificar que el formulario existe y pertenece a la empresa
-    const formulario = await Formulario.findOne({
-      _id: formularioId,
-      empresaId,
-      activo: true
-    });
+    let formulario;
+    
+    if (isPostgres) {
+      formulario = await Formulario.findById(formularioId);
+      if (!formulario || formulario.empresa_id !== empresaId || !formulario.activo) {
+        return res.status(404).json({
+          error: 'Formulario no encontrado o inactivo',
+          code: 'FORMULARIO_NOT_FOUND'
+        });
+      }
+    } else {
+      formulario = await Formulario.findOne({
+        _id: formularioId,
+        empresaId,
+        activo: true
+      });
+    }
 
     if (!formulario) {
       return res.status(404).json({
@@ -100,37 +118,62 @@ exports.crearRespuesta = async (req, res) => {
     }
 
     // 5. Crear respuesta en BD
-    const nuevaRespuesta = new Respuesta({
-      formularioId,
-      empresaId,
-      usuarioId,
-      datos: datosFinales,
-      archivos: archivosProcesados,
-      fechaEnvio: new Date()
-    });
-
-    await nuevaRespuesta.save();
+    let nuevaRespuesta;
+    
+    if (isPostgres) {
+      // PostgreSQL create
+      const [respuestaId] = await Respuesta.create({
+        formulario_id: formularioId,
+        empresa_id: empresaId,
+        usuario_id: usuarioId,
+        datos: datosFinales,
+        archivos: archivosProcesados,
+        fecha_envio: new Date()
+      });
+      nuevaRespuesta = await Respuesta.findById(respuestaId);
+    } else {
+      // MongoDB create (código original)
+      nuevaRespuesta = new Respuesta({
+        formularioId,
+        empresaId,
+        usuarioId,
+        datos: datosFinales,
+        archivos: archivosProcesados,
+        fechaEnvio: new Date()
+      });
+      await nuevaRespuesta.save();
+    }
 
     // 6. Incrementar contador de respuestas de la empresa
     const empresa = await Empresa.findByEmpresaId(empresaId);
     if (empresa) {
-      await empresa.incrementarContador('respuestas');
-      // Calcular storage usado por archivos
-      const storageUsado = archivosProcesados.reduce((total, arch) => total + arch.size, 0);
-      if (storageUsado > 0) {
-        await empresa.incrementarContador('storage', Math.ceil(storageUsado / (1024 * 1024))); // Convertir a MB
+      if (isPostgres) {
+        await Empresa.incrementarCampo(empresaId, 'respuestas');
+        // Calcular storage usado por archivos
+        const storageUsado = archivosProcesados.reduce((total, arch) => total + arch.size, 0);
+        if (storageUsado > 0) {
+          await Empresa.incrementarCampo(empresaId, 'storage', Math.ceil(storageUsado / (1024 * 1024))); // Convertir a MB
+        }
+      } else {
+        await empresa.incrementarContador('respuestas');
+        // Calcular storage usado por archivos
+        const storageUsado = archivosProcesados.reduce((total, arch) => total + arch.size, 0);
+        if (storageUsado > 0) {
+          await empresa.incrementarContador('storage', Math.ceil(storageUsado / (1024 * 1024))); // Convertir a MB
+        }
       }
     }
 
-    console.log('✅ Respuesta creada:', nuevaRespuesta._id);
+    const respuestaId = isPostgres ? nuevaRespuesta.id : nuevaRespuesta._id;
+    console.log('✅ Respuesta creada:', respuestaId);
 
     res.status(201).json({
       exito: true,
       mensaje: 'Respuesta enviada exitosamente',
       data: {
-        _id: nuevaRespuesta._id,
-        formularioId: nuevaRespuesta.formularioId,
-        fechaEnvio: nuevaRespuesta.fechaEnvio,
+        _id: respuestaId,
+        formularioId: isPostgres ? nuevaRespuesta.formulario_id : nuevaRespuesta.formularioId,
+        fechaEnvio: isPostgres ? nuevaRespuesta.fecha_envio : nuevaRespuesta.fechaEnvio,
         archivosSubidos: archivosProcesados.length
       }
     });
@@ -171,7 +214,8 @@ exports.listarRespuestas = async (req, res) => {
     res.json({
       exito: true,
       count: respuestas.length,
-      data: respuestas
+      data: respuestas,
+      paginas: Math.ceil(total / limite)
     });
   } catch (error) {
     console.error('Error en listarRespuestas:', error);
@@ -184,37 +228,37 @@ exports.listarRespuestas = async (req, res) => {
 
 // GET /api/respuestas/:id - Obtener respuesta específica
 exports.obtenerRespuesta = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const empresaId = req.user.empresaId;
+try {
+  const { id } = req.params;
+  const empresaId = req.user.empresaId;
 
-    const filtro = { _id: id };
-    if (req.user.rol !== 'superadmin') {
-      filtro.empresaId = empresaId;
-    }
+  const filtro = { _id: id };
+  if (req.user.rol !== 'superadmin') {
+    filtro.empresaId = empresaId;
+  }
 
-    const respuesta = await Respuesta.findOne(filtro)
-      .populate('usuarioId', 'nombre email fotoUrl')
-      .populate('formularioId');
+  const respuesta = await Respuesta.findOne(filtro)
+    .populate('usuarioId', 'nombre email fotoUrl')
+    .populate('formularioId');
 
-    if (!respuesta) {
-      return res.status(404).json({
-        error: 'Respuesta no encontrada',
-        code: 'RESPUESTA_NOT_FOUND'
-      });
-    }
-
-    res.json({
-      exito: true,
-      data: respuesta
-    });
-  } catch (error) {
-    console.error('Error en obtenerRespuesta:', error);
-    res.status(500).json({
-      error: 'Error al obtener respuesta',
-      code: 'SERVER_ERROR'
+  if (!respuesta) {
+    return res.status(404).json({
+      error: 'Respuesta no encontrada',
+      code: 'RESPUESTA_NOT_FOUND'
     });
   }
+
+  res.json({
+    exito: true,
+    data: respuesta
+  });
+} catch (error) {
+  console.error('Error en obtenerRespuesta:', error);
+  res.status(500).json({
+    error: 'Error al obtener respuesta',
+    code: 'SERVER_ERROR'
+  });
+}
 };
 
 // DELETE /api/respuestas/:id - Eliminar respuesta

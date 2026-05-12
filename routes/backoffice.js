@@ -1,9 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
-const User = require('../models/User');
-const Formulario = require('../models/Formulario');
-const Respuesta = require('../models/Respuesta'); // Para clonar a empresas
+const User = require('../models-pg/User');
+const Formulario = require('../models-pg/Formulario');
+const Respuesta = require('../models-pg/Respuesta'); // Para clonar a empresas
 
 // Middleware para verificar si es superadmin
 const esSuperadmin = (req, res, next) => {

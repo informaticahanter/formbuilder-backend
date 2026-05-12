@@ -2,10 +2,14 @@ const mongoose = require('mongoose');
 
 const conectarDB = async () => {
     try {
-        await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/formbuilder');
+        const mongoUri = process.env.MONGO_URI;
+        if (!mongoUri) {
+            throw new Error('MONGO_URI no está definida en las variables de entorno');
+        }
+        await mongoose.connect(mongoUri);
         console.log('✅ MongoDB Conectado');
     } catch (error) {
-        console.error('❌ Error:', error);
+        console.error('❌ Error de conexión a MongoDB:', error.message);
         process.exit(1);
     }
 };

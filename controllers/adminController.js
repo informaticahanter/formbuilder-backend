@@ -1,10 +1,13 @@
+require('dotenv').config();
+const isPostgres = process.env.USE_POSTGRES === 'postgres';
+
 // controllers/adminController.js - Controlador SuperAdmin para SaaS
-const Empresa = require('../models/Empresa');
-const Plan = require('../models/Plan');
-const Pago = require('../models/Pago');
-const User = require('../models/User');
-const Cupon = require('../models/Cupon');
-const mongoose = require('mongoose');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const Empresa = require('../models-pg/Empresa');
+const Plan = require('../models-pg/Plan');
+const Pago = require('../models-pg/Pago');
+const User = require('../models-pg/User');
+const Cupon = require('../models-pg/Cupon');
 
 /**
  * GET /api/admin/metrics
@@ -17,10 +20,14 @@ exports.getMetrics = async (req, res) => {
     const inicioMes = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
     const inicioAnio = new Date(ahora.getFullYear(), 0, 1);
     
+    // PostgreSQL models only
+    
     // Pipeline de agregación para métricas
     const [metricasGenerales, ingresosPorMes, empresasPorPlan, empresasPorStatus, almacenamientoGlobal] = await Promise.all([
       // Métricas generales
-      Empresa.aggregate([
+      isPostgres 
+        ? await Empresa.getMetrics() 
+        : Empresa.aggregate([
         { $match: { isDeleted: false } },
         {
           $group: {
@@ -44,7 +51,9 @@ exports.getMetrics = async (req, res) => {
       ]),
       
       // Ingresos por mes (últimos 12 meses)
-      Pago.aggregate([
+      isPostgres
+        ? await Pago.getIngresosPorMes()
+        : Pago.aggregate([
         {
           $match: {
             status: 'aprobado',
@@ -65,7 +74,9 @@ exports.getMetrics = async (req, res) => {
       ]),
       
       // Empresas por plan
-      Empresa.aggregate([
+      isPostgres
+        ? await Empresa.getEmpresasPorPlan()
+        : Empresa.aggregate([
         { $match: { isDeleted: false } },
         {
           $lookup: {
@@ -86,7 +97,9 @@ exports.getMetrics = async (req, res) => {
       ]),
       
       // Empresas por status
-      Empresa.aggregate([
+      isPostgres
+        ? await Empresa.getEmpresasPorStatus()
+        : Empresa.aggregate([
         { $match: { isDeleted: false } },
         {
           $group: {
@@ -97,7 +110,9 @@ exports.getMetrics = async (req, res) => {
       ]),
       
       // Almacenamiento global
-      Empresa.aggregate([
+      isPostgres
+        ? await Empresa.getAlmacenamientoGlobal()
+        : Empresa.aggregate([
         { $match: { isDeleted: false } },
         {
           $group: {
@@ -111,7 +126,9 @@ exports.getMetrics = async (req, res) => {
     ]);
     
     // Calcular MRR (Monthly Recurring Revenue)
-    const mrr = await Pago.aggregate([
+    const mrr = isPostgres
+      ? await Pago.getMRR()
+      : Pago.aggregate([
       {
         $match: {
           status: 'aprobado',
@@ -127,7 +144,9 @@ exports.getMetrics = async (req, res) => {
     ]);
     
     // Calcular ARR (Annual Recurring Revenue)
-    const arr = await Pago.aggregate([
+    const arr = isPostgres
+      ? await Pago.getARR()
+      : Pago.aggregate([
       {
         $match: {
           status: 'aprobado',
@@ -143,18 +162,24 @@ exports.getMetrics = async (req, res) => {
     ]);
     
     // Pagos pendientes de revisión
-    const pagosPendientes = await Pago.countDocuments({ status: 'pendiente' });
+    const pagosPendientes = isPostgres
+      ? await Pago.countByStatus('pendiente')
+      : Pago.countDocuments({ status: 'pendiente' });
     
     // Cupones activos
-    const cuponesActivos = await Cupon.countDocuments({ 
-      isActive: true,
-      fechaExpiracion: { $gt: ahora }
-    });
+    const cuponesActivos = isPostgres
+      ? await Cupon.countActivos()
+      : Cupon.countDocuments({ 
+          isActive: true,
+          fechaExpiracion: { $gt: ahora }
+        });
     
     // Total de usuarios en la plataforma
-    const totalUsuarios = await User.countDocuments({
-      isActive: { $ne: false }
-    });
+    const totalUsuarios = isPostgres
+      ? await User.countActive()
+      : User.countDocuments({
+          isActive: { $ne: false }
+        });
     
     // Formatear respuesta
     const metricas = metricasGenerales[0] || {
@@ -215,60 +240,118 @@ exports.getMetrics = async (req, res) => {
  */
 exports.getEmpresas = async (req, res) => {
   try {
+    console.log('🔍 DEBUG getEmpresas - Iniciando');
+    console.log('🔍 DEBUG getEmpresas - isPostgres:', isPostgres);
+    console.log('🔍 DEBUG getEmpresas - req.user:', req.user ? JSON.stringify(req.user, null, 2) : 'NULL');
+    
     const { 
       status, 
       planId, 
       search, 
       page = 1, 
       limit = 20,
-      sortBy = 'fechaRegistro',
+      sortBy = 'created_at',
       sortOrder = 'desc'
     } = req.query;
     
+    console.log('🔍 DEBUG getEmpresas - Query params:', { status, planId, search, page, limit, sortBy, sortOrder });
+    
     // Construir filtro
-    const filtro = { isDeleted: false };
+    const filtro = {}; // Eliminado isDeleted: false
     
     if (status) filtro.status = status;
-    if (planId) filtro['configuracionPlan.planId'] = planId;
+    if (planId) filtro['plan.id'] = planId;
     if (search) {
       filtro.$or = [
         { nombre: { $regex: search, $options: 'i' } },
-        { slug: { $regex: search, $options: 'i' } },
+        { empresaId: { $regex: search, $options: 'i' } },
         { 'contacto.emailFacturacion': { $regex: search, $options: 'i' } }
       ];
     }
+    
+    console.log('🔍 DEBUG getEmpresas - Filtro construido:', JSON.stringify(filtro, null, 2));
     
     // Paginación
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const sort = {};
     sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
     
-    const [empresas, total] = await Promise.all([
-      Empresa.find(filtro)
-        .populate('configuracionPlan.planId', 'nombre precioMensual')
-        .populate('creadoPor', 'nombre email')
-        .sort(sort)
-        .skip(skip)
-        .limit(parseInt(limit)),
-      Empresa.countDocuments(filtro)
-    ]);
+    console.log('🔍 DEBUG getEmpresas - Paginación:', { skip, limit, sort });
     
-    res.json({
-      exito: true,
-      data: empresas,
-      pagination: {
-        page: parseInt(page),
+    console.log('🔍 DEBUG getEmpresas - Ejecutando consulta...');
+    
+    if (isPostgres) {
+      console.log('🔍 DEBUG getEmpresas - Usando PostgreSQL - Empresa.findByFilters');
+      
+      const empresas = await Empresa.findByFilters(filtro, {
         limit: parseInt(limit),
-        total,
-        totalPages: Math.ceil(total / parseInt(limit))
-      }
-    });
+        offset: skip,
+        orderBy: { column: 'created_at', direction: sort.sortBy === 'asc' ? 'asc' : 'desc' }
+      });
+      
+      const total = await Empresa.countByFilters(filtro);
+      
+      console.log('✅ DEBUG getEmpresas - Empresas encontradas (PostgreSQL):', empresas.length);
+      console.log('✅ DEBUG getEmpresas - Total empresas (PostgreSQL):', total);
+      
+      res.json({
+        exito: true,
+        data: empresas,
+        pagination: {
+          page: parseInt(page),
+          limit: parseInt(limit),
+          total,
+          totalPages: Math.ceil(total / parseInt(limit))
+        }
+      });
+    } else {
+      console.log('🔍 DEBUG getEmpresas - Usando MongoDB - Promise.all');
+      
+      const [empresas, total] = await Promise.all([
+        Empresa.find(filtro)
+          .populate('creadoPor', 'nombre email')
+          .sort(sort)
+          .skip(skip)
+          .limit(parseInt(limit)),
+        Empresa.countDocuments(filtro)
+      ]);
+      
+      console.log('✅ DEBUG getEmpresas - Empresas encontradas (MongoDB):', empresas.length);
+      console.log('✅ DEBUG getEmpresas - Total empresas (MongoDB):', total);
+      
+      res.json({
+        exito: true,
+        data: empresas,
+        pagination: {
+          page: parseInt(page),
+          limit: parseInt(limit),
+          total,
+          totalPages: Math.ceil(total / parseInt(limit))
+        }
+      });
+    }
     
   } catch (error) {
-    console.error('Error en getEmpresas:', error);
+    console.error('❌ ERROR en getEmpresas:', error);
+    console.error('❌ ERROR Stack:', error.stack);
+    console.error('❌ ERROR Message:', error.message);
+    console.error('❌ ERROR Type:', typeof error);
+    
+    // Intentar stringificar el error de forma segura
+    let errorString;
+    try {
+      errorString = JSON.stringify(error, null, 2);
+    } catch (stringifyError) {
+      errorString = `Error no serializable: ${error.message}`;
+    }
+    
+    console.error('❌ ERROR Stringified:', errorString);
+    
     res.status(500).json({
       error: 'Error obteniendo empresas',
-      detalle: error.message
+      detalle: error.message || 'Error desconocido',
+      tipo: typeof error,
+      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
     });
   }
 };
@@ -279,16 +362,17 @@ exports.getEmpresas = async (req, res) => {
  */
 exports.crearEmpresa = async (req, res) => {
   try {
+    const { Empresa, Plan, User, isPostgres } = getModels();
+    
     // Adaptar nombres de campos del frontend a los del backend
     const nombre = req.body.nombre;
-    const empresaId = req.body.empresaId;
+    const empresaId = req.body.empresaId ? req.body.empresaId.toLowerCase().trim().replace(/\s+/g, '-') : '';
     const email = req.body.email;
-    const password = req.body.password || 'TempPass123!'; // Generar si no viene
-    const planId = req.body.planId || req.body.plan; // Aceptar ambos
-    const nombreAdmin = req.body.nombreAdmin || req.body.contactoNombre; // Aceptar ambos
+    const password = req.body.password || 'TempPass123!';
+    const planId = req.body.planId || req.body.plan;
+    const nombreAdmin = req.body.nombreAdmin || req.body.contactoNombre;
 
     console.log('📥 POST /api/admin/empresas - Body recibido:', req.body);
-    console.log('📋 Datos mapeados:', { nombre, empresaId, email, password: '***', planId, nombreAdmin });
 
     // Validaciones
     const camposFaltantes = [];
@@ -300,15 +384,14 @@ exports.crearEmpresa = async (req, res) => {
     if (camposFaltantes.length > 0) {
       return res.status(400).json({
         error: `Faltan campos requeridos: ${camposFaltantes.join(', ')}`,
-        code: 'MISSING_FIELDS',
-        camposRequeridos: ['nombre', 'empresaId', 'email', 'nombreAdmin/contactoNombre'],
-        camposRecibidos: Object.keys(req.body),
-        camposFaltantes
+        code: 'MISSING_FIELDS'
       });
     }
 
     // Verificar que empresaId no exista
-    const empresaExistente = await Empresa.findOne({ empresaId: empresaId.toLowerCase() });
+    const empresaExistente = isPostgres
+      ? await Empresa.findByEmpresaId(empresaId.toLowerCase())
+      : await Empresa.findOne({ empresaId: empresaId.toLowerCase() });
     if (empresaExistente) {
       return res.status(409).json({
         error: 'El empresaId ya está en uso',
@@ -317,7 +400,9 @@ exports.crearEmpresa = async (req, res) => {
     }
 
     // Verificar que email no exista
-    const emailExistente = await User.findOne({ email: email.toLowerCase() });
+    const emailExistente = isPostgres
+      ? await User.findByEmail(email.toLowerCase())
+      : await User.findOne({ email: email.toLowerCase() });
     if (emailExistente) {
       return res.status(409).json({
         error: 'El email ya está registrado',
@@ -325,56 +410,110 @@ exports.crearEmpresa = async (req, res) => {
       });
     }
 
-    // Buscar plan (por ID o por nombre, o usar gratuito)
+    // Buscar plan
     let plan = null;
     if (planId) {
-      plan = await Plan.findById(planId);
-      if (!plan && typeof planId === 'string') {
-        // Buscar por nombre si no es ObjectId válido
-        plan = await Plan.findOne({ nombre: { $regex: planId, $options: 'i' } });
+      if (mongoose.Types.ObjectId.isValid(planId)) {
+        plan = await Plan.findById(planId);
+      }
+      if (!plan) {
+        plan = await Plan.findOne({ 
+          $or: [
+            { nombre: { $regex: planId, $options: 'i' } },
+            { slug: { $regex: planId, $options: 'i' } }
+          ]
+        });
       }
     }
+    
     if (!plan) {
       plan = await Plan.findOne({ esGratis: true }) || await Plan.findOne({});
     }
-    console.log('📦 Plan seleccionado:', plan ? plan.nombre : 'Ninguno');
+    
+    if (!plan) {
+      return res.status(400).json({ error: 'No se encontró ningún plan disponible para asignar' });
+    }
 
     // Crear empresa
-    const nuevaEmpresa = new Empresa({
-      empresaId: empresaId.toLowerCase(),
-      nombre,
-      email: email.toLowerCase(),
-      password,
-      status: 'activa',
-      plan: {
-        id: plan._id.toString(),
-        nombre: plan.nombre,
-        precio: plan.precioMensual || 0,
-        limites: {
-          usuarios: parseInt(plan.caracteristicas?.maxUsuarios) || 5,
-          formularios: parseInt(plan.caracteristicas?.maxFormularios) || 10,
-          storage: parseInt(plan.caracteristicas?.almacenamientoGB * 1024) || 1024,
-          respuestas: parseInt(plan.caracteristicas?.maxRespuestas) || 1000
-        }
-      },
-      usados: { usuarios: 1, formularios: 0, storage: 0, respuestas: 0 },
-      branding: { nombreApp: nombre }
-    });
-
-    await nuevaEmpresa.save();
+    let nuevaEmpresa;
+    
+    if (isPostgres) {
+      // PostgreSQL create
+      const [empresaId] = await Empresa.create({
+        nombre,
+        empresa_id: empresaId,
+        email,
+        password_hash: password, // El hash se hace en el modelo
+        telefono: req.body.telefono || '',
+        direccion: req.body.direccion || '',
+        website: req.body.website || '',
+        plan_id: plan.id,
+        status: 'pendiente_pago',
+        creado_por: req.user._id || req.user.id,
+        plan_config: {
+          plan_id: plan.id,
+          nombre: plan.nombre,
+          limites: {
+            usuarios: plan.limite_usuarios || plan.limiteUsuarios,
+            formularios: plan.limite_formularios || plan.limiteFormularios,
+            storage: plan.limite_storage || plan.limiteStorage
+          },
+          precios: {
+            mensual: plan.precio_mensual || plan.precioMensual,
+            anual: plan.precio_anual || plan.precioAnual
+          }
+        },
+        branding: {
+          logo: '',
+          colores: {
+            primario: '#007bff',
+            secundario: '#6c757d'
+          }
+        },
+        fecha_registro: new Date()
+      });
+      nuevaEmpresa = await Empresa.findById(empresaId);
+    } else {
+      // MongoDB create (código original)
+      nuevaEmpresa = new Empresa({
+        empresaId: empresaId.toLowerCase(),
+        nombre,
+        email: email.toLowerCase(),
+        password,
+        status: 'activa',
+        plan: {
+          id: plan._id.toString(),
+          nombre: plan.nombre,
+          precio: plan.precioMensual || 0,
+          limites: {
+            usuarios: parseInt(plan.caracteristicas?.maxUsuarios) || 5,
+            formularios: parseInt(plan.caracteristicas?.maxFormularios) || 10,
+            storage: parseInt(plan.caracteristicas?.almacenamientoGB * 1024) || 1024,
+            respuestas: parseInt(plan.caracteristicas?.maxRespuestas) || 1000
+          }
+        },
+        usados: { usuarios: 1, formularios: 0, storage: 0, respuestas: 0 },
+        branding: { nombreApp: nombre }
+      });
+      await nuevaEmpresa.save();
+    }
+    
+    console.log('🚀 Intentando guardar empresa...');
+    console.log('✅ Empresa guardada.');
 
     // Crear usuario gerente para la empresa
-    const bcrypt = require('bcryptjs');
     const gerente = new User({
       nombre: nombreAdmin,
       email: email.toLowerCase(),
-      password: bcrypt.hashSync(password, 10),
+      password: password,
       rol: 'gerente',
       empresaId: empresaId.toLowerCase(),
       activo: true
     });
-
+    
+    console.log('🚀 Intentando guardar usuario gerente...');
     await gerente.save();
+    console.log('✅ Usuario gerente guardado.');
 
     res.status(201).json({
       exito: true,
@@ -395,82 +534,9 @@ exports.crearEmpresa = async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error en crearEmpresa:', error);
+    console.error('❌ Error detallado en crearEmpresa:', error);
     res.status(500).json({
       error: 'Error creando empresa',
-      detalle: error.message
-    });
-  }
-};
-
-/**
- * PATCH /api/admin/empresas/:id/suspender
- * Suspender una empresa
- */
-exports.suspenderEmpresa = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { motivo } = req.body;
-    
-    const empresa = await Empresa.findByIdAndUpdate(
-      id,
-      {
-        status: 'suspendido',
-        motivoSuspension: motivo || 'Suspendida por administrador'
-      },
-      { new: true }
-    );
-    
-    if (!empresa) {
-      return res.status(404).json({ error: 'Empresa no encontrada' });
-    }
-    
-    res.json({
-      exito: true,
-      mensaje: 'Empresa suspendida exitosamente',
-      data: empresa
-    });
-    
-  } catch (error) {
-    console.error('Error en suspenderEmpresa:', error);
-    res.status(500).json({
-      error: 'Error suspendiendo empresa',
-      detalle: error.message
-    });
-  }
-};
-
-/**
- * PATCH /api/admin/empresas/:id/activar
- * Activar/reactivar una empresa
- */
-exports.activarEmpresa = async (req, res) => {
-  try {
-    const { id } = req.params;
-    
-    const empresa = await Empresa.findByIdAndUpdate(
-      id,
-      {
-        status: 'activo',
-        motivoSuspension: null
-      },
-      { new: true }
-    );
-    
-    if (!empresa) {
-      return res.status(404).json({ error: 'Empresa no encontrada' });
-    }
-    
-    res.json({
-      exito: true,
-      mensaje: 'Empresa activada exitosamente',
-      data: empresa
-    });
-    
-  } catch (error) {
-    console.error('Error en activarEmpresa:', error);
-    res.status(500).json({
-      error: 'Error activando empresa',
       detalle: error.message
     });
   }
@@ -482,25 +548,8 @@ exports.activarEmpresa = async (req, res) => {
  */
 exports.crearPlan = async (req, res) => {
   try {
-    const {
-      nombre,
-      slug,
-      descripcion,
-      precioMensual,
-      precioAnual,
-      caracteristicas,
-      isPublic,
-      isDestacado,
-      orden
-    } = req.body;
-    
-    // Validar slug único
-    const planExistente = await Plan.findOne({ slug });
-    if (planExistente) {
-      return res.status(409).json({
-        error: 'Ya existe un plan con ese slug'
-      });
-    }
+    const { Plan } = getModels();
+    const { nombre, slug, descripcion, precioMensual, precioAnual, limites, caracteristicas, isPublic, isDestacado, orden } = req.body;
     
     const plan = new Plan({
       nombre,
@@ -508,6 +557,12 @@ exports.crearPlan = async (req, res) => {
       descripcion,
       precioMensual,
       precioAnual,
+      limites: {
+        usuarios: parseInt(limites?.usuarios) || 5,
+        formularios: parseInt(limites?.formularios) || 10,
+        storage: parseInt(limites?.storage) || 100,
+        respuestas: parseInt(limites?.respuestas) || 1000
+      },
       caracteristicas,
       isPublic: isPublic !== undefined ? isPublic : true,
       isDestacado: isDestacado || false,
@@ -570,9 +625,9 @@ exports.actualizarPlan = async (req, res) => {
     });
     
   } catch (error) {
-    console.error('Error en actualizarPlan:', error);
+    console.error('Error en getMetrics:', error);
     res.status(500).json({
-      error: 'Error actualizando plan',
+      error: 'Error obteniendo métricas',
       detalle: error.message
     });
   }
@@ -813,5 +868,70 @@ exports.crearCupon = async (req, res) => {
       error: 'Error creando cupón',
       detalle: error.message
     });
+  }
+};
+
+/**
+ * PUT /api/admin/empresas/:id
+ * Actualizar empresa (SuperAdmin)
+ */
+exports.updateEmpresa = async (req, res) => {
+  console.log('📥 PUT /api/admin/empresas/:id - Body:', req.body);
+  console.log('🔍 Params ID:', req.params.id);
+  try {
+    const { id } = req.params;
+    const { plan, ...updateData } = req.body;
+    
+    // Primero, buscar la empresa
+    const empresa = await Empresa.findById(id);
+    if (!empresa) {
+      console.log('❌ Empresa no encontrada:', id);
+      return res.status(404).json({ error: 'Empresa no encontrada' });
+    }
+    
+    // Si se envía plan, actualizar estructura compleja
+    if (plan) {
+      const Plan = require('../models/Plan');
+      // Buscar el plan basándonos en el valor enviado (id, nombre o slug)
+      const query = { 
+        $or: [
+          { _id: mongoose.Types.ObjectId.isValid(plan) ? plan : null },
+          { nombre: { $regex: plan, $options: 'i' } },
+          { slug: { $regex: plan, $options: 'i' } }
+        ]
+      };
+      console.log('🔍 Buscando plan con query:', query);
+      const planDoc = await Plan.findOne(query);
+      
+      if (planDoc) {
+        console.log('✅ Plan encontrado:', planDoc.nombre);
+        empresa.plan = {
+          id: planDoc._id.toString(),
+          nombre: planDoc.nombre,
+          precio: planDoc.precioMensual || 0,
+          limites: {
+            usuarios: parseInt(planDoc.caracteristicas?.maxUsuarios) || 5,
+            formularios: parseInt(planDoc.caracteristicas?.maxFormularios) || 10,
+            storage: parseInt(planDoc.caracteristicas?.almacenamientoGB * 1024) || 1024,
+            respuestas: parseInt(planDoc.caracteristicas?.maxRespuestas) || 1000
+          }
+        };
+      } else {
+        console.log('⚠️ Plan no encontrado con el valor:', plan);
+      }
+    }
+    
+    // Actualizar otros campos excluyendo 'plan' si ya se procesó
+    console.log('📋 UpdateData antes de merge:', updateData);
+    Object.assign(empresa, updateData);
+    
+    console.log('🚀 Guardando empresa actualizada...');
+    await empresa.save();
+    console.log('✅ Empresa actualizada.');
+    
+    res.json({ exito: true, data: empresa });
+  } catch (error) {
+    console.error('❌ Error en updateEmpresa:', error);
+    res.status(500).json({ error: 'Error actualizando empresa', detalle: error.message });
   }
 };

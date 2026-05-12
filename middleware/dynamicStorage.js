@@ -2,7 +2,7 @@
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const Empresa = require('../models/Empresa');
+const Empresa = require('../models-pg/Empresa');
 
 /**
  * Asegura que el directorio exista, lo crea si no

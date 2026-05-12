@@ -1,6 +1,10 @@
+require('dotenv').config();
+const isPostgres = process.env.USE_POSTGRES === 'postgres';
+
 // controllers/usuarioController.js - Controlador de Usuarios/Gestión de Equipo (Contrato v1.0)
-const User = require('../models/User');
-const Empresa = require('../models/Empresa');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const User = require('../models-pg/User');
+const Empresa = require('../models-pg/Empresa');
 
 // GET /api/usuarios/equipo - Listar equipo de la empresa
 exports.getEquipo = async (req, res) => {
@@ -12,9 +16,7 @@ exports.getEquipo = async (req, res) => {
       ? req.query.empresaId
       : empresaId;
 
-    const equipo = await User.find({ empresaId: filtroEmpresa })
-      .select('-password')
-      .sort({ nombre: 1 });
+    const equipo = await User.findByEmpresa(filtroEmpresa);
 
     res.json({
       exito: true,
@@ -33,6 +35,7 @@ exports.getEquipo = async (req, res) => {
 // POST /api/usuarios/registro-equipo - Crear usuario en la empresa
 exports.registrarEquipo = async (req, res) => {
   try {
+    const { User, isPostgres } = getModels();
     const { nombre, email, password, rol = 'empleado' } = req.body;
     const empresaId = req.user.empresaId;
 
@@ -54,7 +57,7 @@ exports.registrarEquipo = async (req, res) => {
     }
 
     // Verificar si el email ya existe
-    const usuarioExistente = await User.findOne({ email: email.toLowerCase() });
+    const usuarioExistente = await User.findByEmail(email.toLowerCase());
     if (usuarioExistente) {
       return res.status(409).json({
         error: 'El email ya está registrado',
@@ -62,22 +65,21 @@ exports.registrarEquipo = async (req, res) => {
       });
     }
 
-    // Crear usuario
-    const nuevoUsuario = new User({
+    // Crear usuario en PostgreSQL
+    const [userId] = await User.create({
       nombre,
       email: email.toLowerCase(),
       password,
       rol,
-      empresaId,
-      activo: true
+      empresa_id: empresaId,
+      is_active: true
     });
-
-    await nuevoUsuario.save();
+    const nuevoUsuario = await User.findById(userId);
 
     // Incrementar contador de usuarios de la empresa
-    const empresa = req.empresa;
+    const empresa = await Empresa.findByEmpresaId(empresaId);
     if (empresa) {
-      await empresa.incrementarContador('usuarios');
+      await Empresa.incrementarCampo(empresaId, 'usuarios');
     }
 
     res.status(201).json({
@@ -109,7 +111,7 @@ exports.eliminarUsuario = async (req, res) => {
     const empresaId = req.user.empresaId;
     const rol = req.user.rol;
 
-    const usuario = await User.findOne({ _id: id, empresaId });
+    const usuario = await User.findById(id);
     if (!usuario) {
       return res.status(404).json({
         error: 'Usuario no encontrado',
@@ -119,7 +121,7 @@ exports.eliminarUsuario = async (req, res) => {
 
     // No permitir eliminar al último gerente
     if (usuario.rol === 'gerente') {
-      const gerentesCount = await User.countDocuments({ empresaId, rol: 'gerente', activo: true });
+      const gerentesCount = await User.countByRoleAndEmpresa('gerente', empresaId);
       if (gerentesCount <= 1) {
         return res.status(400).json({
           error: 'No se puede eliminar al único gerente de la empresa',
@@ -129,8 +131,7 @@ exports.eliminarUsuario = async (req, res) => {
     }
 
     // Soft delete: marcar como inactivo
-    usuario.activo = false;
-    await usuario.save();
+    await User.update(id, { is_active: false });
 
     res.json({
       exito: true,

@@ -1,14 +1,18 @@
 // middleware/authMiddleware.js - Middlewares de Autorización RBAC (Contrato v1.0)
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
-const Empresa = require('../models/Empresa');
+const User = require('../models-pg/User');
+const Empresa = require('../models-pg/Empresa');
 
 // 1. verifyToken - Verifica token JWT válido
 exports.verifyToken = async (req, res, next) => {
   try {
+    console.log('🔍 DEBUG verifyToken - Headers recibidos:', JSON.stringify(req.headers, null, 2));
+    
     const token = req.header('x-auth-token');
+    console.log('🔍 DEBUG verifyToken - Token extraído:', token ? `${token.substring(0, 20)}...` : 'NULL');
 
     if (!token) {
+      console.log('❌ ERROR: No hay token en headers');
       return res.status(401).json({ 
         error: 'No hay token, autorización denegada',
         code: 'TOKEN_MISSING'
@@ -16,28 +20,45 @@ exports.verifyToken = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secreta');
+    console.log('🔍 DEBUG verifyToken - Token decodificado:', JSON.stringify(decoded, null, 2));
     
     // Buscar usuario en base de datos
-    const user = await User.findById(decoded.user?.id || decoded.id).select('-password');
+    const userId = decoded.user?.id || decoded.id;
+    console.log('🔍 DEBUG verifyToken - UserID:', userId);
+    
+    const user = await User.findById(userId);
+    console.log('🔍 DEBUG verifyToken - Usuario encontrado:', user ? 'SÍ' : 'NO');
+    
+    if (user) {
+      console.log('🔍 DEBUG verifyToken - Usuario email:', user.email);
+      console.log('🔍 DEBUG verifyToken - Usuario rol:', user.rol);
+      console.log('🔍 DEBUG verifyToken - Usuario activo:', user.is_active);
+      
+      // No enviar contraseña en el response
+      delete user.password;
+    }
     
     if (!user) {
+      console.log('❌ ERROR: Usuario no encontrado en BD');
       return res.status(401).json({ 
         error: 'Token válido pero usuario no existe',
         code: 'USER_NOT_FOUND'
       });
     }
 
-    if (!user.activo) {
+    if (!user.is_active) {
+      console.log('❌ ERROR: Usuario desactivado');
       return res.status(401).json({ 
         error: 'Usuario desactivado',
         code: 'USER_INACTIVE'
       });
     }
 
+    console.log('✅ DEBUG verifyToken - Token válido, usuario activo - Adjuntando al request');
     req.user = user;
     next();
   } catch (error) {
-    console.error('Error verifyToken:', error.message);
+    console.error('❌ ERROR verifyToken:', error.message);
     return res.status(401).json({ 
       error: 'Token no válido',
       code: 'TOKEN_INVALID'
@@ -120,58 +141,87 @@ exports.verifyEmpresa = async (req, res, next) => {
 
 // 4. verifyEmpresaActiva - Verifica que la empresa esté activa
 exports.verifyEmpresaActiva = async (req, res, next) => {
+  // Debug log
+  console.log('🔍 Debug verifyEmpresaActiva - req.user:', req.user ? 'Definido' : 'UNDEFINED');
+  if (req.user) console.log('🔍 Debug req.user.empresaId:', req.user.empresaId);
+
+  // Aceptamos peticiones de superadmin sin requerir empresa
+  if (req.user && req.user.rol === 'superadmin') {
+    return next();
+  }
+
   try {
-    // Determinar empresaId a verificar
-    let empresaId = req.params.empresaId || req.query.empresaId || req.body.empresaId;
+    // Determinar empresaId a verificar de forma ultra segura
+    let empresaId = null;
     
-    // Si no hay empresaId en params/query/body, usar el del usuario
-    if (!empresaId && req.user) {
-      empresaId = req.user.empresaId;
-    }
+    if (req.params && req.params.empresaId) empresaId = req.params.empresaId;
+    else if (req.query && req.query.empresaId) empresaId = req.query.empresaId;
+    else if (req.body && req.body.empresaId) empresaId = req.body.empresaId;
+    else if (req.user && req.user.empresaId) empresaId = req.user.empresaId;
 
     if (!empresaId) {
       return res.status(400).json({ 
-        error: 'empresaId es requerido',
+        error: 'empresaId es requerido para este rol',
         code: 'EMPRESA_ID_MISSING'
       });
     }
 
     // Buscar empresa
-    const empresa = await Empresa.findByEmpresaId(empresaId);
-
-    if (!empresa) {
-      return res.status(404).json({ 
-        error: 'Empresa no encontrada',
-        code: 'EMPRESA_NOT_FOUND'
-      });
+    console.log('🔍 Buscando empresa con ID:', empresaId);
+    
+    // Aquí es donde puede estar fallando si Empresa es undefined
+    if (!Empresa || typeof Empresa.findByEmpresaId !== 'function') {
+        console.error('❌ El modelo Empresa no está cargado correctamente o no tiene el método findByEmpresaId');
+        throw new Error('Modelo Empresa no disponible');
     }
-
-    // Verificar que esté activa
-    if (empresa.status !== 'activa') {
-      return res.status(403).json({ 
-        error: `Empresa ${empresa.status}. No se pueden realizar operaciones.`,
-        code: 'EMPRESA_NOT_ACTIVE',
-        status: empresa.status,
-        motivo: empresa.motivoSuspension
-      });
+    
+    try {
+        console.log('🔍 Intentando ejecutar findByEmpresaId...');
+        const empresa = await Empresa.findByEmpresaId(empresaId);
+        console.log('✅ Empresa encontrada:', empresa ? empresa.nombre : 'NO ENCONTRADA');
+        
+        if (!empresa) {
+          return res.status(404).json({ error: 'Empresa no encontrada', code: 'EMPRESA_NOT_FOUND' });
+        }
+        
+        // Verificar que esté activa (solo si no es superadmin)
+        if (req.user.rol !== 'superadmin' && empresa.status !== 'activa') {
+          return res.status(403).json({ 
+            error: `Empresa ${empresa.status}. No se pueden realizar operaciones.`,
+            code: 'EMPRESA_NOT_ACTIVE',
+            status: empresa.status,
+            motivo: empresa.motivoSuspension
+          });
+        }
+        
+        // Adjuntar empresa al request para uso posterior
+        req.empresa = empresa;
+        next();
+    } catch (err) {
+        console.error('❌ Error fatal en búsqueda de empresa:', err);
+        throw err;
     }
-
-    // Adjuntar empresa al request para uso posterior
-    req.empresa = empresa;
-    next();
   } catch (error) {
-    console.error('Error verifyEmpresaActiva:', error);
+    console.error('Error verifyEmpresaActiva DETALLE:', error);
     return res.status(500).json({ 
-      error: 'Error verificando estado de empresa',
-      code: 'VERIFY_EMPRESA_ACTIVA_ERROR'
+      error: 'Error verificando estado de empresa: ' + error.message,
+      code: 'VERIFY_EMPRESA_ACTIVA_ERROR',
+      detalle: error.stack
     });
   }
 };
+
 
 // 5. Middleware combinado: Verificar límites del plan
 exports.verificarLimitesPlan = (recurso) => {
   return async (req, res, next) => {
     try {
+      // --- NUEVA LÓGICA: Permitir a superadmin saltar límites ---
+      if (req.user && req.user.rol === 'superadmin') {
+          return next();
+      }
+      // ---------------------------------------------------------
+
       const empresa = req.empresa;
       
       if (!empresa) {

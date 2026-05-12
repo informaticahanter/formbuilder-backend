@@ -1,5 +1,5 @@
 // controllers/brandingController.js - Controlador de Branding (Contrato v1.0)
-const Empresa = require('../models/Empresa');
+const Empresa = require('../models-pg/Empresa');
 
 // GET /api/empresa/branding
 exports.getBranding = async (req, res) => {

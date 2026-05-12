@@ -1,11 +1,18 @@
+require('dotenv').config();
+const isPostgres = process.env.USE_POSTGRES === 'postgres';
+
 // controllers/perfilController.js - Controlador de Perfil (Contrato v1.0)
-const User = require('../models/User');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const User = require('../models-pg/User');
+
 const bcrypt = require('bcryptjs');
 
 // GET /api/usuarios/perfil
 exports.getPerfil = async (req, res) => {
   try {
-    const usuario = await User.findById(req.user._id).select('-password');
+    const userId = req.user._id || req.user.id;
+    
+    const usuario = await User.findById(userId);
     
     if (!usuario) {
       return res.status(404).json({
@@ -14,20 +21,23 @@ exports.getPerfil = async (req, res) => {
       });
     }
 
+    // Normalizar respuesta según base de datos
+    const userData = {
+      _id: isPostgres ? usuario.id : usuario._id,
+      nombre: usuario.nombre,
+      email: usuario.email,
+      rol: usuario.rol,
+      empresaId: isPostgres ? usuario.empresa_id : usuario.empresaId,
+      fotoUrl: usuario.foto_url || usuario.fotoUrl,
+      perfil: usuario.perfil,
+      configuracion: usuario.configuracion || usuario.configuracion_notificaciones,
+      ultimoAcceso: isPostgres ? usuario.ultimo_acceso : usuario.ultimoAcceso,
+      createdAt: usuario.created_at || usuario.createdAt
+    };
+
     res.json({
       exito: true,
-      data: {
-        _id: usuario._id,
-        nombre: usuario.nombre,
-        email: usuario.email,
-        rol: usuario.rol,
-        empresaId: usuario.empresaId,
-        fotoUrl: usuario.fotoUrl,
-        perfil: usuario.perfil,
-        configuracion: usuario.configuracion,
-        ultimoAcceso: usuario.ultimoAcceso,
-        createdAt: usuario.createdAt
-      }
+      data: userData
     });
   } catch (error) {
     console.error('Error en getPerfil:', error);
@@ -42,16 +52,15 @@ exports.getPerfil = async (req, res) => {
 exports.updatePerfil = async (req, res) => {
   try {
     const { nombre, perfil } = req.body;
+    const userId = req.user._id || req.user.id;
     
     const updateData = {};
     if (nombre) updateData.nombre = nombre;
     if (perfil) updateData.perfil = perfil;
 
-    const usuario = await User.findByIdAndUpdate(
-      req.user._id,
-      updateData,
-      { new: true, runValidators: true }
-    ).select('-password');
+    // PostgreSQL update
+    await User.update(userId, updateData);
+    const usuario = await User.findById(userId);
 
     if (!usuario) {
       return res.status(404).json({
@@ -63,14 +72,7 @@ exports.updatePerfil = async (req, res) => {
     res.json({
       exito: true,
       mensaje: 'Perfil actualizado exitosamente',
-      data: {
-        _id: usuario._id,
-        nombre: usuario.nombre,
-        email: usuario.email,
-        fotoUrl: usuario.fotoUrl,
-        perfil: usuario.perfil,
-        configuracion: usuario.configuracion
-      }
+      data: usuario
     });
   } catch (error) {
     console.error('Error en updatePerfil:', error);
@@ -95,11 +97,8 @@ exports.uploadFoto = async (req, res) => {
     // Obtener ruta relativa del archivo
     const fotoUrl = req.file.path.replace(/\\/g, '/');
 
-    const usuario = await User.findByIdAndUpdate(
-      req.user._id,
-      { fotoUrl },
-      { new: true }
-    ).select('-password');
+    await User.update(req.user._id, { foto_url: fotoUrl });
+    const usuario = await User.findById(req.user._id);
 
     res.json({
       exito: true,
@@ -137,7 +136,7 @@ exports.changePassword = async (req, res) => {
     const usuario = await User.findById(req.user._id);
 
     // Verificar contraseña actual
-    const esValida = await bcrypt.compare(passwordActual, usuario.password);
+    const esValida = await bcrypt.compare(passwordActual, usuario.password_hash);
     if (!esValida) {
       return res.status(401).json({
         error: 'Contraseña actual incorrecta',
@@ -154,8 +153,7 @@ exports.changePassword = async (req, res) => {
     }
 
     // Actualizar contraseña
-    usuario.password = passwordNuevo;
-    await usuario.save();
+    await User.update(req.user._id, { password_hash: passwordNuevo });
 
     res.json({
       exito: true,

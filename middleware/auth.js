@@ -1,25 +1,33 @@
 const jwt = require('jsonwebtoken');
+const User = require('../models-pg/User');
 
-module.exports = function(req, res, next) {
+module.exports = async function(req, res, next) {
     // 1. Intentar leer el token
     const token = req.header('x-auth-token');
 
-    console.log("--- Verificando Token ---");
-    console.log("Token recibido en header:", token ? "SÍ" : "NO");
+    console.log("--- Verificando Token (middleware/auth.js) ---");
 
     if (!token) {
         return res.status(401).json({ msg: 'No hay token, permiso denegado' });
     }
 
     try {
-        // Asegúrate de que esta clave sea EXACTAMENTE la misma que en authController
-        const cifrado = jwt.verify(token, process.env.JWT_SECRET); // <--- Usa la misma variable
+        const cifrado = jwt.verify(token, process.env.JWT_SECRET);
         
-        // Estandarizar: siempre asignar el objeto completo del token decodificado
-        req.user = cifrado;
+        // Cargar usuario completo de la BD para asegurar tener empresaId y estado actualizado
+        // El payload del token debería contener 'id' o 'user.id'
+        const userId = cifrado.id || (cifrado.user ? cifrado.user.id : null);
         
-        // Logging para debugging (remover en producción)
-        console.log("Token válido para usuario ID:", req.user.id || req.user._id);
+        const user = await User.findById(userId).select('-password');
+        
+        if (!user) {
+            return res.status(401).json({ msg: 'Usuario no encontrado' });
+        }
+
+        // Asignar el objeto completo del usuario (incluyendo empresaId)
+        req.user = user;
+        
+        console.log("Token válido para usuario ID:", user._id, "Empresa ID:", user.empresaId);
         next();
     } catch (error) {
         console.log("Error al verificar token:", error.message);

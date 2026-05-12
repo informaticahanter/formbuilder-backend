@@ -9,7 +9,24 @@ const {
   verifyEmpresaActiva,
   attachEmpresa
 } = require('../middleware/authMiddleware');
-const { uploadLogo } = require('../middleware/dynamicStorage');
+const { uploadLogo, createDynamicStorage } = require('../middleware/dynamicStorage');
+const multer = require('multer');
+
+// Configurar multer para comprobantes usando dynamicStorage como las demás funciones
+const uploadComprobante = multer({
+  storage: createDynamicStorage('comprobantes'),
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg', 'application/pdf'];
+    if (allowedTypes.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Tipo de archivo no permitido. Solo se aceptan imágenes (JPG, PNG) y PDF'), false);
+    }
+  },
+  limits: {
+    fileSize: 5 * 1024 * 1024 // 5MB máximo
+  }
+});
 
 // Middleware común para todas las rutas de empresa
 router.use(verifyToken);
@@ -65,6 +82,7 @@ router.get('/pagos',
 // POST /api/empresa/pago - Enviar solicitud de pago
 router.post('/pago',
   requireRole(['gerente', 'superadmin']),
+  uploadComprobante.single('comprobante'),
   empresaController.solicitarPago
 );
 

@@ -1,8 +1,8 @@
 // middleware/saasMiddleware.js - Middlewares de control SaaS
-const Empresa = require('../models/Empresa');
-const User = require('../models/User');
-const Formulario = require('../models/Formulario');
-const Respuesta = require('../models/Respuesta');
+const Empresa = require('../models-pg/Empresa');
+const User = require('../models-pg/User');
+const Formulario = require('../models-pg/Formulario');
+const Respuesta = require('../models-pg/Respuesta');
 
 /**
  * Middleware: checkEnterpriseStatus
@@ -337,14 +337,14 @@ const getUsageStats = async (req, res, next) => {
     }
     
     const plan = empresa.configuracionPlan;
-    const Plan = require('../models/Plan');
-    const Grupo = require('../models/Grupo');
+    const Plan = require('../models-pg/Plan');
+    const Grupo = require('../models-pg/Grupo');
     
     const [planDetails, usuariosCount, formulariosCount, gruposCount] = await Promise.all([
       Plan.findById(plan.planId),
-      User.countDocuments({ empresaId: empresa._id, isActive: { $ne: false } }),
-      Formulario.countDocuments({ empresaId: empresa._id, isDeleted: { $ne: true } }),
-      Grupo.countDocuments({ empresaId: empresa._id, isDeleted: false })
+      User.countByEmpresa(empresa._id),
+      Formulario.countByEmpresa(empresa._id),
+      Grupo.countByEmpresa(empresa._id)
     ]);
     
     req.usageStats = {
@@ -384,11 +384,15 @@ const getUsageStats = async (req, res, next) => {
   }
 };
 
+// Importar requireRole desde authMiddleware
+const { requireRole } = require('./authMiddleware');
+
 module.exports = {
   checkEnterpriseStatus,
   checkSaaSLimits,
   trackStorageUsage,
   requirePlanFeature,
   checkDemoExpiration,
-  getUsageStats
+  getUsageStats,
+  requireRole
 };

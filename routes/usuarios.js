@@ -1,8 +1,8 @@
 // routes/usuarios.js - Rutas de Usuarios/Gestión de Equipo (Contrato v1.0)
 const express = require('express');
 const router = express.Router();
-const User = require('../models/User');
-const Empresa = require('../models/Empresa');
+const User = require('../models-pg/User');
+const Empresa = require('../models-pg/Empresa');
 const usuarioController = require('../controllers/usuarioController');
 const {
   verifyToken,

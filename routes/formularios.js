@@ -8,7 +8,7 @@ const {
   verifyEmpresaActiva,
   verificarLimitesPlan 
 } = require('../middleware/authMiddleware');
-const Empresa = require('../models/Empresa');
+const Empresa = require('../models-pg/Empresa');
 
 // Middleware de verificación de empresa activa para todas las rutas
 router.use(verifyToken);

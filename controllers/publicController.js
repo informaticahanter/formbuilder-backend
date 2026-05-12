@@ -1,7 +1,11 @@
+require('dotenv').config();
+const isPostgres = process.env.USE_POSTGRES === 'postgres';
+
 // controllers/publicController.js - Controlador público para marketplace
-const Plan = require('../models/Plan');
-const Cupon = require('../models/Cupon');
-const Empresa = require('../models/Empresa');
+// VERSIÓN POSTGRES PURA - Migración Completa
+const Plan = require('../models-pg/Plan');
+const Cupon = require('../models-pg/Cupon');
+const Empresa = require('../models-pg/Empresa');
 
 /**
  * GET /api/public/planes
@@ -9,12 +13,9 @@ const Empresa = require('../models/Empresa');
  */
 exports.getPlanesPublicos = async (req, res) => {
   try {
-    const planes = await Plan.find({ 
-      isPublic: true, 
-      isActive: true 
-    })
-    .select('-createdAt -updatedAt -__v')
-    .sort({ orden: 1, precioMensual: 1 });
+    // PostgreSQL models only
+    
+    const planes = await Plan.findPublic();
     
     // Formatear respuesta para el frontend
     const planesFormateados = planes.map(plan => ({
@@ -51,28 +52,33 @@ exports.getPlanesPublicos = async (req, res) => {
  */
 exports.getPlanBySlug = async (req, res) => {
   try {
+    // PostgreSQL models only
     const { slug } = req.params;
     
-    const plan = await Plan.findOne({ 
-      slug,
-      isPublic: true,
-      isActive: true 
-    }).select('-createdAt -updatedAt -__v');
+    const plan = isPostgres
+      ? await Plan.findBySlug(slug)
+      : await Plan.findOne({ 
+          slug,
+          isPublic: true,
+          isActive: true 
+        }).select('-createdAt -updatedAt -__v');
     
     if (!plan) {
       return res.status(404).json({ error: 'Plan no encontrado' });
     }
     
     // Obtener planes similares (comparables en precio)
-    const planesSimilares = await Plan.find({
-      _id: { $ne: plan._id },
-      isPublic: true,
-      isActive: true,
-      precioMensual: {
-        $gte: plan.precioMensual * 0.5,
-        $lte: plan.precioMensual * 2
-      }
-    })
+    const planesSimilares = isPostgres
+      ? await Plan.findSimilar(plan.precio_mensual || plan.precioMensual)
+      : await Plan.find({
+          _id: { $ne: plan._id },
+          isPublic: true,
+          isActive: true,
+          precioMensual: {
+            $gte: plan.precioMensual * 0.5,
+            $lte: plan.precioMensual * 2
+          }
+        })
     .select('nombre slug precioMensual precioAnual caracteristicas.maxUsuarios')
     .limit(3);
     
