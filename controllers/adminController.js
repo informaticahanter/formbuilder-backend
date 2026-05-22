@@ -9,6 +9,17 @@ const Pago = require('../models-pg/Pago');
 const User = require('../models-pg/User');
 const Cupon = require('../models-pg/Cupon');
 
+function getModels() {
+  return {
+    Empresa,
+    Plan,
+    Pago,
+    User,
+    Cupon,
+    isPostgres: true
+  };
+}
+
 /**
  * GET /api/admin/metrics
  * Dashboard metrics para SuperAdmin
@@ -182,14 +193,59 @@ exports.getMetrics = async (req, res) => {
         });
     
     // Formatear respuesta
-    const metricas = metricasGenerales[0] || {
-      totalEmpresas: 0,
-      empresasActivas: 0,
-      empresasDemo: 0,
-      empresasSuspendidas: 0,
-      empresasPendiente: 0,
-      totalAlmacenamiento: 0
-    };
+    let metricas;
+    let mrrTotal = 0;
+    let arrTotal = 0;
+    let totalGlobalGB = 0;
+    let promedioPorEmpresaGB = 0;
+    let maxPorEmpresaGB = 0;
+    let porStatusObj = {};
+
+    if (isPostgres) {
+      metricas = metricasGenerales || {
+        totalEmpresas: 0,
+        empresasActivas: 0,
+        empresasDemo: 0,
+        empresasSuspendidas: 0,
+        empresasPendiente: 0,
+        totalAlmacenamiento: 0
+      };
+      mrrTotal = mrr?.mrr || 0;
+      arrTotal = arr?.arr || 0;
+      
+      const totalUsadoVal = almacenamientoGlobal?.totalUsado !== undefined ? almacenamientoGlobal.totalUsado : almacenamientoGlobal?.totalusado;
+      const promedioVal = almacenamientoGlobal?.promedioPorEmpresa !== undefined ? almacenamientoGlobal.promedioPorEmpresa : almacenamientoGlobal?.promedioporempresa;
+      const maxVal = almacenamientoGlobal?.maxUsado !== undefined ? almacenamientoGlobal.maxUsado : almacenamientoGlobal?.maxusado;
+
+      totalGlobalGB = parseFloat(totalUsadoVal) || 0;
+      promedioPorEmpresaGB = parseFloat(promedioVal) || 0;
+      maxPorEmpresaGB = parseFloat(maxVal) || 0;
+      
+      porStatusObj = (empresasPorStatus || []).reduce((acc, curr) => {
+        const status = curr.status || 'desconocido';
+        acc[status] = parseInt(curr.cantidad) || 0;
+        return acc;
+      }, {});
+    } else {
+      metricas = metricasGenerales[0] || {
+        totalEmpresas: 0,
+        empresasActivas: 0,
+        empresasDemo: 0,
+        empresasSuspendidas: 0,
+        empresasPendiente: 0,
+        totalAlmacenamiento: 0
+      };
+      mrrTotal = mrr[0]?.total || 0;
+      arrTotal = arr[0]?.total || 0;
+      totalGlobalGB = parseFloat(almacenamientoGlobal[0]?.totalUsado) || 0;
+      promedioPorEmpresaGB = parseFloat(almacenamientoGlobal[0]?.promedioPorEmpresa) || 0;
+      maxPorEmpresaGB = parseFloat(almacenamientoGlobal[0]?.maxUsado) || 0;
+      
+      porStatusObj = (empresasPorStatus || []).reduce((acc, curr) => {
+        acc[curr._id] = curr.cantidad;
+        return acc;
+      }, {});
+    }
     
     res.json({
       exito: true,
@@ -205,21 +261,18 @@ exports.getMetrics = async (req, res) => {
           cuponesActivos
         },
         finanzas: {
-          mrr: mrr[0]?.total || 0,
-          arr: arr[0]?.total || 0,
+          mrr: mrrTotal,
+          arr: arrTotal,
           moneda: 'MXN'
         },
         almacenamiento: {
-          totalGlobalGB: almacenamientoGlobal[0]?.totalUsado?.toFixed(2) || 0,
-          promedioPorEmpresaGB: almacenamientoGlobal[0]?.promedioPorEmpresa?.toFixed(2) || 0,
-          maxPorEmpresaGB: almacenamientoGlobal[0]?.maxUsado?.toFixed(2) || 0
+          totalGlobalGB: totalGlobalGB.toFixed(2),
+          promedioPorEmpresaGB: promedioPorEmpresaGB.toFixed(2),
+          maxPorEmpresaGB: maxPorEmpresaGB.toFixed(2)
         },
         distribucion: {
           porPlan: empresasPorPlan,
-          porStatus: empresasPorStatus.reduce((acc, curr) => {
-            acc[curr._id] = curr.cantidad;
-            return acc;
-          }, {}),
+          porStatus: porStatusObj,
           ingresosMensuales: ingresosPorMes
         }
       }
@@ -294,9 +347,15 @@ exports.getEmpresas = async (req, res) => {
       console.log('✅ DEBUG getEmpresas - Empresas encontradas (PostgreSQL):', empresas.length);
       console.log('✅ DEBUG getEmpresas - Total empresas (PostgreSQL):', total);
       
+      const empresasMapeadas = empresas.map(emp => ({
+        ...emp,
+        _id: emp.id,
+        empresaId: emp.empresa_id
+      }));
+
       res.json({
         exito: true,
-        data: empresas,
+        data: empresasMapeadas,
         pagination: {
           page: parseInt(page),
           limit: parseInt(limit),
@@ -363,6 +422,7 @@ exports.getEmpresas = async (req, res) => {
 exports.crearEmpresa = async (req, res) => {
   try {
     const { Empresa, Plan, User, isPostgres } = getModels();
+    const bcrypt = require('bcryptjs');
     
     // Adaptar nombres de campos del frontend a los del backend
     const nombre = req.body.nombre;
@@ -389,9 +449,7 @@ exports.crearEmpresa = async (req, res) => {
     }
 
     // Verificar que empresaId no exista
-    const empresaExistente = isPostgres
-      ? await Empresa.findByEmpresaId(empresaId.toLowerCase())
-      : await Empresa.findOne({ empresaId: empresaId.toLowerCase() });
+    const empresaExistente = await Empresa.findByEmpresaId(empresaId.toLowerCase());
     if (empresaExistente) {
       return res.status(409).json({
         error: 'El empresaId ya está en uso',
@@ -400,9 +458,7 @@ exports.crearEmpresa = async (req, res) => {
     }
 
     // Verificar que email no exista
-    const emailExistente = isPostgres
-      ? await User.findByEmail(email.toLowerCase())
-      : await User.findOne({ email: email.toLowerCase() });
+    const emailExistente = await User.findByEmail(email.toLowerCase());
     if (emailExistente) {
       return res.status(409).json({
         error: 'El email ya está registrado',
@@ -412,22 +468,21 @@ exports.crearEmpresa = async (req, res) => {
 
     // Buscar plan
     let plan = null;
-    if (planId) {
-      if (mongoose.Types.ObjectId.isValid(planId)) {
-        plan = await Plan.findById(planId);
-      }
-      if (!plan) {
-        plan = await Plan.findOne({ 
-          $or: [
-            { nombre: { $regex: planId, $options: 'i' } },
-            { slug: { $regex: planId, $options: 'i' } }
-          ]
-        });
-      }
+    if (planId && !isNaN(planId)) {
+      plan = await Plan.findById(parseInt(planId));
+    }
+    
+    if (!plan && planId) {
+      const db = require('../db/knex');
+      plan = await db('planes')
+        .where('nombre', 'ILIKE', `%${planId}%`)
+        .orWhere('slug', 'ILIKE', `%${planId}%`)
+        .first();
     }
     
     if (!plan) {
-      plan = await Plan.findOne({ esGratis: true }) || await Plan.findOne({});
+      const db = require('../db/knex');
+      plan = await db('planes').where({ is_free: true }).first() || await db('planes').first();
     }
     
     if (!plan) {
@@ -435,100 +490,63 @@ exports.crearEmpresa = async (req, res) => {
     }
 
     // Crear empresa
-    let nuevaEmpresa;
-    
-    if (isPostgres) {
-      // PostgreSQL create
-      const [empresaId] = await Empresa.create({
-        nombre,
-        empresa_id: empresaId,
-        email,
-        password_hash: password, // El hash se hace en el modelo
-        telefono: req.body.telefono || '',
-        direccion: req.body.direccion || '',
-        website: req.body.website || '',
-        plan_id: plan.id,
-        status: 'pendiente_pago',
-        creado_por: req.user._id || req.user.id,
-        plan_config: {
-          plan_id: plan.id,
-          nombre: plan.nombre,
-          limites: {
-            usuarios: plan.limite_usuarios || plan.limiteUsuarios,
-            formularios: plan.limite_formularios || plan.limiteFormularios,
-            storage: plan.limite_storage || plan.limiteStorage
-          },
-          precios: {
-            mensual: plan.precio_mensual || plan.precioMensual,
-            anual: plan.precio_anual || plan.precioAnual
-          }
-        },
-        branding: {
-          logo: '',
-          colores: {
-            primario: '#007bff',
-            secundario: '#6c757d'
-          }
-        },
-        fecha_registro: new Date()
-      });
-      nuevaEmpresa = await Empresa.findById(empresaId);
-    } else {
-      // MongoDB create (código original)
-      nuevaEmpresa = new Empresa({
-        empresaId: empresaId.toLowerCase(),
-        nombre,
-        email: email.toLowerCase(),
-        password,
-        status: 'activa',
-        plan: {
-          id: plan._id.toString(),
-          nombre: plan.nombre,
-          precio: plan.precioMensual || 0,
-          limites: {
-            usuarios: parseInt(plan.caracteristicas?.maxUsuarios) || 5,
-            formularios: parseInt(plan.caracteristicas?.maxFormularios) || 10,
-            storage: parseInt(plan.caracteristicas?.almacenamientoGB * 1024) || 1024,
-            respuestas: parseInt(plan.caracteristicas?.maxRespuestas) || 1000
-          }
-        },
-        usados: { usuarios: 1, formularios: 0, storage: 0, respuestas: 0 },
-        branding: { nombreApp: nombre }
-      });
-      await nuevaEmpresa.save();
+    let limitesObj = plan.limites;
+    if (typeof limitesObj === 'string') {
+      try { limitesObj = JSON.parse(limitesObj); } catch (e) { limitesObj = {}; }
     }
-    
-    console.log('🚀 Intentando guardar empresa...');
-    console.log('✅ Empresa guardada.');
+    const planConfig = {
+      id: plan.id,
+      nombre: plan.nombre,
+      precio: plan.precio_mensual || 0,
+      limites: {
+        usuarios: parseInt(limitesObj?.usuarios) || 5,
+        formularios: parseInt(limitesObj?.formularios) || 10,
+        storage: parseInt(limitesObj?.storage) || 1024,
+        respuestas: parseInt(limitesObj?.respuestas) || 1000,
+        grupos: parseInt(limitesObj?.grupos) || 0
+      }
+    };
 
-    // Crear usuario gerente para la empresa
-    const gerente = new User({
+    const passwordHash = bcrypt.hashSync(password, 10);
+
+    const nuevaEmpresa = await Empresa.create({
+      empresaId: empresaId.toLowerCase(),
+      nombre,
+      slug: empresaId.toLowerCase(),
+      email: email.toLowerCase(),
+      password: passwordHash,
+      status: 'activa',
+      plan: planConfig,
+      usados: { usuarios: 1, formularios: 0, storage: 0, respuestas: 0 },
+      branding: { nombreApp: nombre }
+    });
+
+    // Crear usuario gerente
+    const nuevoGerente = await User.create({
       nombre: nombreAdmin,
       email: email.toLowerCase(),
-      password: password,
+      password: passwordHash,
       rol: 'gerente',
       empresaId: empresaId.toLowerCase(),
-      activo: true
+      isActive: true
     });
-    
-    console.log('🚀 Intentando guardar usuario gerente...');
-    await gerente.save();
-    console.log('✅ Usuario gerente guardado.');
 
     res.status(201).json({
       exito: true,
       mensaje: 'Empresa creada exitosamente',
       data: {
         empresa: {
-          _id: nuevaEmpresa._id,
-          empresaId: nuevaEmpresa.empresaId,
+          _id: nuevaEmpresa.id,
+          id: nuevaEmpresa.id,
+          empresaId: nuevaEmpresa.empresa_id,
           nombre: nuevaEmpresa.nombre,
           status: nuevaEmpresa.status
         },
         gerente: {
-          _id: gerente._id,
-          nombre: gerente.nombre,
-          email: gerente.email
+          _id: nuevoGerente.id,
+          id: nuevoGerente.id,
+          nombre: nuevoGerente.nombre,
+          email: nuevoGerente.email
         }
       }
     });
@@ -640,26 +658,98 @@ exports.actualizarPlan = async (req, res) => {
 exports.getPagos = async (req, res) => {
   try {
     const { status, page = 1, limit = 20 } = req.query;
-    
-    const filtro = {};
-    if (status) filtro.status = status;
+    const db = require('../db/knex');
     
     const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const [pagos, total] = await Promise.all([
-      Pago.find(filtro)
-        .populate('empresaId', 'nombre slug contacto.emailFacturacion')
-        .populate('planId', 'nombre')
-        .populate('revisadoPor', 'nombre email')
-        .sort({ fechaPeticion: -1 })
-        .skip(skip)
-        .limit(parseInt(limit)),
-      Pago.countDocuments(filtro)
-    ]);
+    let countQuery = db('pagos');
+    let dataQuery = db('pagos as p')
+      .leftJoin('empresas as e', 'p.empresa_id', 'e.empresa_id')
+      .leftJoin('planes as pl', 'p.plan_id', 'pl.id')
+      .leftJoin('users as u', 'p.revisado_por', 'u.id');
+      
+    if (status) {
+      countQuery = countQuery.where('status', status);
+      dataQuery = dataQuery.where('p.status', status);
+    }
+    
+    const totalResult = await countQuery.count('id as count').first();
+    const total = parseInt(totalResult.count);
+    
+    const pagos = await dataQuery
+      .select([
+        'p.id',
+        'p.empresa_id as p_empresa_id',
+        'p.plan_id as p_plan_id',
+        'p.revisado_por as p_revisado_por',
+        'p.metodo',
+        'p.monto',
+        'p.moneda',
+        'p.periodo',
+        'p.referencia_externa',
+        'p.comprobante_url',
+        'p.notas',
+        'p.status',
+        'p.motivo_rechazo',
+        'p.fecha_peticion',
+        'p.fecha_revision',
+        'p.fecha_expiracion'
+      ])
+      .orderBy('p.fecha_peticion', 'desc')
+      .offset(skip)
+      .limit(parseInt(limit));
+      
+    const formattedPagos = await Promise.all(pagos.map(async (p) => {
+      const empresa = await db('empresas').where({ empresa_id: p.p_empresa_id }).first();
+      const plan = p.p_plan_id ? await db('planes').where({ id: p.p_plan_id }).first() : null;
+      const revisor = p.p_revisado_por ? await db('users').where({ id: p.p_revisado_por }).first() : null;
+      
+      let emailFacturacion = '';
+      if (empresa && empresa.contacto) {
+        try {
+          const contacto = typeof empresa.contacto === 'string' ? JSON.parse(empresa.contacto) : empresa.contacto;
+          emailFacturacion = contacto?.emailFacturacion || '';
+        } catch (e) {}
+      }
+      
+      return {
+        _id: p.id,
+        id: p.id,
+        empresaId: {
+          _id: p.p_empresa_id,
+          nombre: empresa ? empresa.nombre : 'Sin nombre',
+          slug: p.p_empresa_id,
+          contacto: {
+            emailFacturacion
+          }
+        },
+        planId: p.p_plan_id ? {
+          _id: p.p_plan_id,
+          nombre: plan ? plan.nombre : 'Plan Desconocido'
+        } : null,
+        revisadoPor: p.p_revisado_por ? {
+          _id: p.p_revisado_por,
+          nombre: revisor ? revisor.nombre : 'Usuario',
+          email: revisor ? revisor.email : ''
+        } : null,
+        metodo: p.metodo,
+        monto: parseFloat(p.monto),
+        moneda: p.moneda,
+        periodo: p.periodo,
+        referenciaExterna: p.referencia_externa,
+        comprobanteUrl: p.comprobante_url,
+        notas: p.notas,
+        status: p.status,
+        motivoRechazo: p.motivo_rechazo,
+        fechaPeticion: p.fecha_peticion,
+        fechaRevision: p.fecha_revision,
+        fechaExpiracion: p.fecha_expiracion
+      };
+    }));
     
     res.json({
       exito: true,
-      data: pagos,
+      data: formattedPagos,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
@@ -682,92 +772,116 @@ exports.getPagos = async (req, res) => {
  * Aprobar un pago y extender vigencia de la empresa
  */
 exports.aprobarPago = async (req, res) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
+  const db = require('../db/knex');
   
   try {
     const { id } = req.params;
     const { notas } = req.body;
     const adminId = req.user.id;
     
-    // Buscar el pago
-    const pago = await Pago.findById(id).session(session);
-    
-    if (!pago) {
-      await session.abortTransaction();
-      return res.status(404).json({ error: 'Pago no encontrado' });
-    }
-    
-    if (pago.status === 'aprobado') {
-      await session.abortTransaction();
-      return res.status(400).json({ error: 'Este pago ya fue aprobado' });
-    }
-    
-    // Buscar la empresa
-    const empresa = await Empresa.findById(pago.empresaId).session(session);
-    
-    if (!empresa) {
-      await session.abortTransaction();
-      return res.status(404).json({ error: 'Empresa no encontrada' });
-    }
-    
-    // Calcular nueva fecha de vencimiento
-    const ahora = new Date();
-    let mesesAgregados = pago.periodo.meses || (pago.periodo.tipo === 'anual' ? 12 : 1);
-    
-    // Si el plan aún no venció, agregar desde la fecha actual de vencimiento
-    let fechaBase = empresa.configuracionPlan.fechaVencimiento > ahora 
-      ? empresa.configuracionPlan.fechaVencimiento 
-      : ahora;
-    
-    const nuevaFechaVencimiento = new Date(fechaBase);
-    nuevaFechaVencimiento.setMonth(nuevaFechaVencimiento.getMonth() + mesesAgregados);
-    
-    // Actualizar empresa
-    empresa.configuracionPlan.fechaVencimiento = nuevaFechaVencimiento;
-    empresa.status = 'activo';
-    empresa.motivoSuspension = null;
-    
-    await empresa.save({ session });
-    
-    // Actualizar pago
-    pago.status = 'aprobado';
-    pago.revisadoPor = adminId;
-    pago.fechaAprobacion = ahora;
-    pago.fechaRevision = ahora;
-    pago.notasAdmin = notas || null;
-    pago.vigencia = {
-      fechaInicio: fechaBase,
-      fechaFin: nuevaFechaVencimiento
-    };
-    
-    await pago.save({ session });
-    
-    await session.commitTransaction();
+    const resultado = await db.transaction(async (trx) => {
+      const pago = await trx('pagos').where({ id }).first();
+      if (!pago) {
+        throw new Error('PAGO_NOT_FOUND');
+      }
+      
+      if (pago.status === 'aprobado') {
+        throw new Error('PAGO_ALREADY_APPROVED');
+      }
+      
+      const empresa = await trx('empresas').where({ empresa_id: pago.empresa_id }).first();
+      if (!empresa) {
+        throw new Error('EMPRESA_NOT_FOUND');
+      }
+      
+      const planConfig = typeof empresa.plan_config === 'string' 
+        ? JSON.parse(empresa.plan_config) 
+        : (empresa.plan_config || {});
+      
+      const ahora = new Date();
+      
+      let mesesAgregados = 1;
+      if (pago.periodo === 'anual') mesesAgregados = 12;
+      else if (pago.periodo === 'semestral') mesesAgregados = 6;
+      else if (pago.periodo === 'trimestral') mesesAgregados = 3;
+      
+      let fechaBase = ahora;
+      if (planConfig.fechaVencimiento) {
+        const checkBase = new Date(planConfig.fechaVencimiento);
+        if (checkBase > ahora) {
+          fechaBase = checkBase;
+        }
+      }
+      
+      const nuevaFechaVencimiento = new Date(fechaBase);
+      nuevaFechaVencimiento.setMonth(nuevaFechaVencimiento.getMonth() + mesesAgregados);
+      
+      planConfig.fechaVencimiento = nuevaFechaVencimiento.toISOString();
+      
+      await trx('empresas')
+        .where({ id: empresa.id })
+        .update({
+          status: 'activa',
+          motivo_suspension: null,
+          plan_config: JSON.stringify(planConfig),
+          ultimo_pago: ahora,
+          updated_at: ahora
+        });
+        
+      const [pagoActualizado] = await trx('pagos')
+        .where({ id })
+        .update({
+          status: 'aprobado',
+          revisado_por: adminId,
+          fecha_revision: ahora,
+          fecha_expiracion: nuevaFechaVencimiento,
+          notas: notas || pago.notes || pago.notas,
+          updated_at: ahora
+        })
+        .returning('*');
+        
+      return {
+        pago: pagoActualizado,
+        empresa,
+        nuevaFechaVencimiento,
+        mesesAgregados
+      };
+    });
     
     res.json({
       exito: true,
       mensaje: 'Pago aprobado exitosamente',
       data: {
-        pago,
+        pago: {
+          ...resultado.pago,
+          metadata: resultado.pago.metadata ? (typeof resultado.pago.metadata === 'string' ? JSON.parse(resultado.pago.metadata) : resultado.pago.metadata) : null,
+          datos_transaccion: resultado.pago.datos_transaccion ? (typeof resultado.pago.datos_transaccion === 'string' ? JSON.parse(resultado.pago.datos_transaccion) : resultado.pago.datos_transaccion) : null
+        },
         empresaActualizada: {
-          id: empresa._id,
-          nuevoStatus: empresa.status,
-          fechaVencimiento: nuevaFechaVencimiento,
-          diasAgregados: mesesAgregados * 30
+          id: resultado.empresa.id,
+          nuevoStatus: 'activa',
+          fechaVencimiento: resultado.nuevaFechaVencimiento,
+          diasAgregados: resultado.mesesAgregados * 30
         }
       }
     });
     
   } catch (error) {
-    await session.abortTransaction();
     console.error('Error en aprobarPago:', error);
+    if (error.message === 'PAGO_NOT_FOUND') {
+      return res.status(404).json({ error: 'Pago no encontrado' });
+    }
+    if (error.message === 'PAGO_ALREADY_APPROVED') {
+      return res.status(400).json({ error: 'Este pago ya fue aprobado' });
+    }
+    if (error.message === 'EMPRESA_NOT_FOUND') {
+      return res.status(404).json({ error: 'Empresa no encontrada' });
+    }
+    
     res.status(500).json({
       error: 'Error aprobando pago',
       detalle: error.message
     });
-  } finally {
-    session.endSession();
   }
 };
 
@@ -776,6 +890,7 @@ exports.aprobarPago = async (req, res) => {
  * Rechazar un pago
  */
 exports.rechazarPago = async (req, res) => {
+  const db = require('../db/knex');
   try {
     const { id } = req.params;
     const { razon } = req.body;
@@ -787,16 +902,16 @@ exports.rechazarPago = async (req, res) => {
       });
     }
     
-    const pago = await Pago.findByIdAndUpdate(
-      id,
-      {
+    const [pago] = await db('pagos')
+      .where({ id })
+      .update({
         status: 'rechazado',
-        revisadoPor: adminId,
-        fechaRevision: new Date(),
-        notasAdmin: razon
-      },
-      { new: true }
-    );
+        revisado_por: adminId,
+        fecha_revision: new Date(),
+        motivo_rechazo: razon,
+        updated_at: new Date()
+      })
+      .returning('*');
     
     if (!pago) {
       return res.status(404).json({ error: 'Pago no encontrado' });
@@ -876,62 +991,419 @@ exports.crearCupon = async (req, res) => {
  * Actualizar empresa (SuperAdmin)
  */
 exports.updateEmpresa = async (req, res) => {
-  console.log('📥 PUT /api/admin/empresas/:id - Body:', req.body);
+  console.log('📥 PUT /api/admin/empresas/:id - Body:', { ...req.body, password: req.body.password ? '***' : undefined });
   console.log('🔍 Params ID:', req.params.id);
   try {
     const { id } = req.params;
-    const { plan, ...updateData } = req.body;
-    
-    // Primero, buscar la empresa
+    const { plan, password, ...updateData } = req.body;
+    const bcrypt = require('bcryptjs');
+    const db = require('../db/knex');
+
+    // Buscar la empresa
     const empresa = await Empresa.findById(id);
     if (!empresa) {
       console.log('❌ Empresa no encontrada:', id);
       return res.status(404).json({ error: 'Empresa no encontrada' });
     }
     
-    // Si se envía plan, actualizar estructura compleja
-    if (plan) {
-      const Plan = require('../models/Plan');
-      // Buscar el plan basándonos en el valor enviado (id, nombre o slug)
-      const query = { 
-        $or: [
-          { _id: mongoose.Types.ObjectId.isValid(plan) ? plan : null },
-          { nombre: { $regex: plan, $options: 'i' } },
-          { slug: { $regex: plan, $options: 'i' } }
-        ]
-      };
-      console.log('🔍 Buscando plan con query:', query);
-      const planDoc = await Plan.findOne(query);
-      
-      if (planDoc) {
-        console.log('✅ Plan encontrado:', planDoc.nombre);
-        empresa.plan = {
-          id: planDoc._id.toString(),
-          nombre: planDoc.nombre,
-          precio: planDoc.precioMensual || 0,
-          limites: {
-            usuarios: parseInt(planDoc.caracteristicas?.maxUsuarios) || 5,
-            formularios: parseInt(planDoc.caracteristicas?.maxFormularios) || 10,
-            storage: parseInt(planDoc.caracteristicas?.almacenamientoGB * 1024) || 1024,
-            respuestas: parseInt(planDoc.caracteristicas?.maxRespuestas) || 1000
-          }
-        };
-      } else {
-        console.log('⚠️ Plan no encontrado con el valor:', plan);
+    let planConfig = empresa.plan_config;
+    if (typeof planConfig === 'string') {
+      try {
+        planConfig = JSON.parse(planConfig);
+      } catch (e) {
+        planConfig = {};
       }
     }
     
-    // Actualizar otros campos excluyendo 'plan' si ya se procesó
-    console.log('📋 UpdateData antes de merge:', updateData);
-    Object.assign(empresa, updateData);
+    // Si se envía plan, actualizar plan_config
+    if (plan) {
+      let planDoc = null;
+      if (!isNaN(plan)) {
+        planDoc = await Plan.findById(parseInt(plan));
+      }
+      
+      if (!planDoc) {
+        planDoc = await db('planes')
+          .where('nombre', 'ILIKE', `%${plan}%`)
+          .orWhere('slug', 'ILIKE', `%${plan}%`)
+          .first();
+      }
+      
+      if (planDoc) {
+        console.log('✅ Plan encontrado:', planDoc.nombre);
+        let limitesObj = planDoc.limites;
+        if (typeof limitesObj === 'string') {
+          try { limitesObj = JSON.parse(limitesObj); } catch (e) { limitesObj = {}; }
+        }
+        planConfig = {
+          id: planDoc.id,
+          nombre: planDoc.nombre,
+          precio: planDoc.precio_mensual || 0,
+          limites: {
+            usuarios: parseInt(limitesObj?.usuarios) || 5,
+            formularios: parseInt(limitesObj?.formularios) || 10,
+            storage: parseInt(limitesObj?.storage) || 1024,
+            respuestas: parseInt(limitesObj?.respuestas) || 1000,
+            grupos: parseInt(limitesObj?.grupos) || 0
+          }
+        };
+      }
+    }
     
-    console.log('🚀 Guardando empresa actualizada...');
-    await empresa.save();
-    console.log('✅ Empresa actualizada.');
+    // Normalizar status
+    let targetStatus = empresa.status;
+    if (updateData.status !== undefined) {
+      const s = updateData.status.toLowerCase();
+      if (s === 'activo' || s === 'activa') targetStatus = 'activa';
+      else if (s === 'suspendido' || s === 'suspendida') targetStatus = 'suspendida';
+      else if (s === 'pendiente' || s === 'pendiente_pago') targetStatus = 'pendiente';
+      else if (s === 'demo') targetStatus = 'demo';
+      else if (s === 'eliminada' || s === 'eliminado') targetStatus = 'eliminada';
+      else targetStatus = s;
+    }
+
+    const dataToUpdate = {
+      nombre: updateData.nombre !== undefined ? updateData.nombre : empresa.nombre,
+      email: updateData.email !== undefined ? updateData.email : empresa.email,
+      status: targetStatus,
+      plan: planConfig
+    };
+
+    // Actualizar contraseña solo si se envió una
+    let passwordHash = null;
+    if (password && password.trim().length >= 8) {
+      passwordHash = bcrypt.hashSync(password.trim(), 10);
+      dataToUpdate.password = passwordHash;
+      console.log('🔑 Actualizando contraseña de la empresa');
+    }
     
-    res.json({ exito: true, data: empresa });
+    // Actualizar empresa en PostgreSQL
+    const empresaActualizada = await Empresa.update(id, dataToUpdate);
+
+    // Si se cambió la contraseña, también actualizarla en el usuario gerente
+    if (passwordHash) {
+      await db('users')
+        .where({ empresa_id: empresa.empresa_id, rol: 'gerente' })
+        .update({ password: passwordHash, updated_at: new Date() });
+      console.log('🔑 Contraseña del gerente actualizada');
+    }
+    
+    res.json({
+      exito: true,
+      data: {
+        ...empresaActualizada,
+        _id: empresaActualizada.id,
+        id: empresaActualizada.id,
+        empresaId: empresaActualizada.empresa_id
+      }
+    });
   } catch (error) {
     console.error('❌ Error en updateEmpresa:', error);
     res.status(500).json({ error: 'Error actualizando empresa', detalle: error.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/empresas/:id/suspender
+ * Suspender empresa (SuperAdmin)
+ */
+exports.suspenderEmpresa = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { motivo, reason } = req.body;
+    const motivoStr = motivo || reason || 'Suspendida por el administrador';
+    
+    const { Empresa } = getModels();
+    const empresa = await Empresa.findById(id);
+    if (!empresa) {
+      return res.status(404).json({ error: 'Empresa no encontrada' });
+    }
+    
+    const empresaActualizada = await Empresa.update(id, {
+      status: 'suspendida',
+      motivoSuspension: motivoStr
+    });
+    
+    res.json({
+      exito: true,
+      mensaje: 'Empresa suspendida exitosamente',
+      data: {
+        ...empresaActualizada,
+        _id: empresaActualizada.id,
+        id: empresaActualizada.id,
+        empresaId: empresaActualizada.empresa_id
+      }
+    });
+  } catch (error) {
+    console.error('❌ Error en suspenderEmpresa:', error);
+    res.status(500).json({ error: 'Error suspendiendo empresa', detalle: error.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/empresas/:id/activar
+ * Activar empresa (SuperAdmin)
+ */
+exports.activarEmpresa = async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const { Empresa } = getModels();
+    const empresa = await Empresa.findById(id);
+    if (!empresa) {
+      return res.status(404).json({ error: 'Empresa no encontrada' });
+    }
+    
+    const empresaActualizada = await Empresa.update(id, {
+      status: 'activa',
+      motivoSuspension: null
+    });
+    
+    res.json({
+      exito: true,
+      mensaje: 'Empresa activada exitosamente',
+      data: {
+        ...empresaActualizada,
+        _id: empresaActualizada.id,
+        id: empresaActualizada.id,
+        empresaId: empresaActualizada.empresa_id
+      }
+    });
+  } catch (error) {
+    console.error('❌ Error en activarEmpresa:', error);
+    res.status(500).json({ error: 'Error activando empresa', detalle: error.message });
+  }
+};
+
+/**
+ * POST /api/admin/planes
+ * Crear un nuevo plan (SuperAdmin)
+ */
+exports.crearPlan = async (req, res) => {
+  try {
+    const { nombre, precioMensual, descripcion, limites } = req.body;
+    
+    // Generar slug
+    const slug = nombre.toLowerCase().replace(/\s+/g, '-');
+    
+    const PlanModel = require('../models-pg/Plan');
+
+    const nuevoPlan = await PlanModel.create({
+      nombre,
+      slug,
+      descripcion,
+      precioMensual: parseFloat(precioMensual) || 0,
+      precioAnual: (parseFloat(precioMensual) || 0) * 10,
+      limites,
+      isActive: true,
+      isPublico: true
+    });
+    
+    res.status(201).json({
+      exito: true,
+      mensaje: 'Plan creado exitosamente',
+      data: nuevoPlan
+    });
+  } catch (error) {
+    console.error('❌ Error en crearPlan:', error);
+    res.status(500).json({ error: 'Error creando plan', detalle: error.message });
+  }
+};
+
+/**
+ * PUT /api/admin/planes/:id
+ * Actualizar plan existente (SuperAdmin)
+ */
+exports.actualizarPlan = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, precioMensual, descripcion, limites, isActive } = req.body;
+    
+    const PlanModel = require('../models-pg/Plan');
+    
+    const planExistente = await PlanModel.findById(id);
+    if (!planExistente) {
+      return res.status(404).json({ error: 'Plan no encontrado' });
+    }
+    
+    const slug = nombre ? nombre.toLowerCase().replace(/\s+/g, '-') : undefined;
+    const updateData = {};
+    if (nombre !== undefined) updateData.nombre = nombre;
+    if (slug !== undefined) updateData.slug = slug;
+    if (descripcion !== undefined) updateData.descripcion = descripcion;
+    if (precioMensual !== undefined) {
+      updateData.precioMensual = parseFloat(precioMensual) || 0;
+      updateData.precioAnual = updateData.precioMensual * 10;
+    }
+    if (limites !== undefined) updateData.limites = limites;
+    if (isActive !== undefined) updateData.isActive = isActive;
+    
+    const planActualizado = await PlanModel.update(id, updateData);
+    
+    res.json({
+      exito: true,
+      mensaje: 'Plan actualizado exitosamente',
+      data: planActualizado
+    });
+  } catch (error) {
+    console.error('❌ Error en actualizarPlan:', error);
+    res.status(500).json({ error: 'Error actualizando plan', detalle: error.message });
+  }
+};
+
+/**
+ * =======================
+ * GESTIÓN DE PAGOS
+ * =======================
+ */
+
+/**
+ * GET /api/admin/pagos
+ * Listar pagos con datos de la empresa y plan
+ */
+exports.getPagos = async (req, res) => {
+  try {
+    const status = req.query.status;
+    const db = require('../db/knex');
+    let query = db('pagos')
+      .join('empresas', 'pagos.empresa_id', 'empresas.empresa_id')
+      .join('planes', 'pagos.plan_id', 'planes.id')
+      .select(
+        'pagos.*',
+        'empresas.nombre as empresa_nombre',
+        'empresas.slug as empresa_slug',
+        'empresas.empresa_id as empresa_empresa_id',
+        'planes.nombre as plan_nombre'
+      )
+      .orderBy('pagos.created_at', 'desc');
+
+    if (status && status !== 'todos') {
+      query = query.where('pagos.status', status);
+    }
+    
+    const pagosRows = await query;
+    
+    // Map to frontend Vue format
+    const pagosMapped = pagosRows.map(p => ({
+      _id: p.id,
+      id: p.id,
+      monto: parseFloat(p.monto),
+      fechaPeticion: p.fecha_peticion || p.created_at,
+      status: p.status,
+      referenciaBancaria: p.referencia_externa || p.referencia_bancaria || p.transaction_id || '',
+      comprobanteUrl: p.comprobante_url || p.comprobante || '',
+      metodoPago: p.metodo_pago || p.metodo || 'No especificado',
+      empresaId: {
+        _id: p.empresa_id,
+        nombre: p.empresa_nombre,
+        slug: p.empresa_slug,
+        empresaId: p.empresa_empresa_id
+      },
+      planId: {
+        _id: p.plan_id,
+        nombre: p.plan_nombre
+      }
+    }));
+
+    res.json({ exito: true, data: pagosMapped });
+  } catch (error) {
+    console.error('❌ Error obteniendo pagos:', error);
+    res.status(500).json({ error: 'Error obteniendo pagos', detalle: error.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/pagos/:id/aprobar
+ */
+exports.aprobarPago = async (req, res) => {
+  try {
+    const pagoId = req.params.id;
+    const { notas } = req.body;
+    
+    const db = require('../db/knex');
+    const pago = await db('pagos').where({ id: pagoId }).first();
+    
+    if (!pago) {
+      return res.status(404).json({ error: 'Pago no encontrado' });
+    }
+    
+    if (pago.status === 'aprobado') {
+      return res.status(400).json({ error: 'El pago ya estaba aprobado' });
+    }
+    
+    // 1. Actualizar el pago
+    await db('pagos').where({ id: pagoId }).update({
+      status: 'aprobado',
+      fecha_revision: new Date(),
+      revisado_por: req.user.id,
+      notas: notas || pago.notas
+    });
+    
+    // 2. Actualizar plan y activar empresa
+    const plan = await db('planes').where({ id: pago.plan_id }).first();
+    const empresa = await db('empresas').where({ empresa_id: pago.empresa_id }).first();
+    
+    if (empresa && plan) {
+      let limitesObj = plan.limites;
+      if (typeof limitesObj === 'string') {
+        try { limitesObj = JSON.parse(limitesObj); } catch(e) { limitesObj = {}; }
+      }
+      
+      const planConfig = {
+        id: plan.id,
+        nombre: plan.nombre,
+        precio: plan.precio_mensual || 0,
+        limites: {
+          usuarios: parseInt(limitesObj?.usuarios) || 5,
+          formularios: parseInt(limitesObj?.formularios) || 10,
+          storage: parseInt(limitesObj?.storage) || 1024,
+          respuestas: parseInt(limitesObj?.respuestas) || 1000,
+          grupos: parseInt(limitesObj?.grupos) || 0
+        }
+      };
+      
+      const isAnual = pago.periodo === 'anual' || parseFloat(pago.monto) > (parseFloat(plan.precio_mensual) * 10);
+      const expiracionStr = isAnual ? '+1 year' : '+1 month';
+      
+      await db('empresas').where({ id: empresa.id }).update({
+        status: 'activa',
+        plan_config: JSON.stringify(planConfig),
+        demo_expira: db.raw(`CURRENT_TIMESTAMP + INTERVAL '${expiracionStr}'`) 
+      });
+    }
+
+    res.json({ exito: true, mensaje: 'Pago aprobado exitosamente' });
+  } catch (error) {
+    console.error('❌ Error aprobando pago:', error);
+    res.status(500).json({ error: 'Error aprobando pago', detalle: error.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/pagos/:id/rechazar
+ */
+exports.rechazarPago = async (req, res) => {
+  try {
+    const pagoId = req.params.id;
+    const { razon } = req.body;
+    
+    const db = require('../db/knex');
+    const pago = await db('pagos').where({ id: pagoId }).first();
+    
+    if (!pago) {
+      return res.status(404).json({ error: 'Pago no encontrado' });
+    }
+    
+    await db('pagos').where({ id: pagoId }).update({
+      status: 'rechazado',
+      motivo_rechazo: razon,
+      fecha_revision: new Date(),
+      revisado_por: req.user.id
+    });
+    
+    res.json({ exito: true, mensaje: 'Pago rechazado exitosamente' });
+  } catch (error) {
+    console.error('❌ Error rechazando pago:', error);
+    res.status(500).json({ error: 'Error rechazando pago', detalle: error.message });
   }
 };

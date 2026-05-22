@@ -18,16 +18,20 @@ module.exports = async function(req, res, next) {
         // El payload del token debería contener 'id' o 'user.id'
         const userId = cifrado.id || (cifrado.user ? cifrado.user.id : null);
         
-        const user = await User.findById(userId).select('-password');
+        const user = await User.findById(userId);
         
         if (!user) {
             return res.status(401).json({ msg: 'Usuario no encontrado' });
         }
 
+        // No enviar contraseña
+        delete user.password;
+
         // Asignar el objeto completo del usuario (incluyendo empresaId)
         req.user = user;
+        req.user.empresaId = user.empresa_id; // Alias para compatibilidad con código existente
         
-        console.log("Token válido para usuario ID:", user._id, "Empresa ID:", user.empresaId);
+        console.log("Token válido para usuario ID:", user.id, "Empresa ID:", user.empresa_id);
         next();
     } catch (error) {
         console.log("Error al verificar token:", error.message);

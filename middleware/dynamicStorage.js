@@ -2,7 +2,6 @@
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const Empresa = require('../models-pg/Empresa');
 
 /**
  * Asegura que el directorio exista, lo crea si no
@@ -42,67 +41,78 @@ const createDynamicStorage = (tipoDestino) => {
   return multer.diskStorage({
     destination: async (req, file, cb) => {
       try {
-        // Obtener empresaId del usuario autenticado
-        const empresaId = req.user?.empresaId;
+        const rawEmpresaId = req.user?.empresa_id || req.user?.empresaId;
+        
+        // SuperAdmin o empresas especiales -> usar carpeta 'sistema'
+        const esSistema = !rawEmpresaId || 
+                          rawEmpresaId === 'SISTEMA_GLOBAL' || 
+                          rawEmpresaId === 'sistema' ||
+                          req.user?.rol === 'superadmin';
+        
+        const empresaId = esSistema ? 'sistema' : rawEmpresaId;
         
         if (!empresaId) {
           return cb(new Error('No se encontró la empresa del usuario'), null);
         }
         
-        // Buscar información de la empresa para el nombre
-        let empresaNombre = 'default';
-        try {
-          const empresa = await Empresa.findById(empresaId).select('slug');
-          if (empresa) {
-            empresaNombre = empresa.slug || empresaId.toString();
+        // Resolver carpeta de la empresa usando el ID numérico de Postgres si existe
+        let companyFolder = empresaId.toString();
+        let empresaObj = null;
+        if (!esSistema) {
+          try {
+            const Empresa = require('../models-pg/Empresa');
+            const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+            if (isNumeric) {
+              empresaObj = await Empresa.findById(parseInt(empresaId));
+            }
+            if (!empresaObj) {
+              empresaObj = await Empresa.findByEmpresaId(empresaId.toString());
+            }
+            if (empresaObj) {
+              companyFolder = empresaObj.id.toString();
+            }
+          } catch (err) {
+            console.error('Error obteniendo empresa en dynamicStorage:', err.message);
           }
-        } catch (err) {
-          console.error('Error obteniendo empresa:', err);
         }
         
-        let basePath = 'uploads';
+        let basePath = path.join(__dirname, '..', 'uploads');
         let finalPath;
         
         switch (tipoDestino) {
           case 'logos':
-            // uploads/{empresaId}/logos/
-            finalPath = path.join(basePath, empresaId.toString(), 'logos');
+            finalPath = path.join(basePath, companyFolder, 'logos');
             break;
             
           case 'comprobantes':
-            // uploads/{empresaId}/comprobantes/
-            finalPath = path.join(basePath, empresaId.toString(), 'comprobantes');
+            const uId = req.user?.id || req.user?._id || 'unknown';
+            finalPath = path.join(basePath, companyFolder, uId.toString(), 'comprobantes');
             break;
             
           case 'formularios':
-            // uploads/{empresaId}/formularios/{formId}/
             const formId = req.params.formId || req.body.formularioId || 'general';
-            finalPath = path.join(basePath, empresaId.toString(), 'formularios', formId.toString());
+            const empleadoId = req.user?.id || req.user?._id || 'unknown';
+            finalPath = path.join(basePath, companyFolder, empleadoId.toString(), formId.toString());
             break;
             
           case 'perfiles':
-            // uploads/{empresaId}/perfiles/{userId}/
-            const userId = req.user?.id || 'unknown';
-            finalPath = path.join(basePath, empresaId.toString(), 'perfiles', userId.toString());
+            const userId = req.user?.id || req.user?._id || 'unknown';
+            finalPath = path.join(basePath, companyFolder, userId.toString(), 'perfil');
             break;
             
           case 'documentos':
-            // uploads/{empresaId}/documentos/
-            finalPath = path.join(basePath, empresaId.toString(), 'documentos');
+            finalPath = path.join(basePath, companyFolder, 'documentos');
             break;
             
           case 'exports':
-            // uploads/{empresaId}/exports/
-            finalPath = path.join(basePath, empresaId.toString(), 'exports');
+            finalPath = path.join(basePath, companyFolder, 'exports');
             break;
             
           default:
-            finalPath = path.join(basePath, empresaId.toString(), 'misc');
+            finalPath = path.join(basePath, companyFolder, 'misc');
         }
         
-        // Asegurar que el directorio exista
         ensureDirectoryExists(finalPath);
-        
         cb(null, finalPath);
         
       } catch (error) {

@@ -121,4 +121,12 @@ router.post('/grupos/:id/formularios',
   empresaController.asignarFormularioAGrupo
 );
 
+// ==================== USUARIOS / EMPLEADOS ====================
+
+// GET /api/empresa/empleados - Listar empleados de la empresa (para selector de asignación)
+router.get('/empleados',
+  requireRole(['gerente', 'superadmin', 'empleado']),
+  empresaController.getUsuariosEmpleados
+);
+
 module.exports = router;

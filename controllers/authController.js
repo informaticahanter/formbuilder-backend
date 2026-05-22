@@ -163,12 +163,19 @@ exports.login = async (req, res) => {
       console.log("   empresaId del usuario:", usuario.empresa_id);
       
       // Buscar empresa - el usuario tiene empresa_id numérico (14) pero empresa usa empresa_id string ("demo-empresa")
-      // Primero buscar por ID para obtener el registro completo
-      const empresaPorId = await Empresa.findById(usuario.empresa_id);
-      if (empresaPorId) {
-        empresa = empresaPorId;
-      } else {
-        // Si no encuentra por ID, buscar por empresa_id string
+      // Primero buscar por ID para obtener el registro completo (solo si es numérico)
+      const isNumeric = !isNaN(usuario.empresa_id) && !isNaN(parseInt(usuario.empresa_id));
+      if (isNumeric) {
+        try {
+          const empresaPorId = await Empresa.findById(usuario.empresa_id);
+          if (empresaPorId) empresa = empresaPorId;
+        } catch (e) {
+          console.warn('Advertencia al buscar empresa por ID numérico en login:', e.message);
+        }
+      }
+      
+      if (!empresa) {
+        // Si no es numérico o no la encontró, buscar por empresa_id string
         empresa = await Empresa.findByEmpresaId(usuario.empresa_id);
       }
       console.log("   Resultado búsqueda:", empresa ? `✅ ${empresa.nombre}` : "❌ No encontrada");

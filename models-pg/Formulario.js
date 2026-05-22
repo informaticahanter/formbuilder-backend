@@ -14,6 +14,31 @@ class Formulario {
     return form;
   }
 
+  static async findByFilters(filters = {}) {
+    let query = db('formularios');
+    
+    // Si hay un empresa_id, filtramos por empresa, a menos que queramos ver todos (superadmin)
+    if (filters.empresa_id) {
+      query = query.where('empresa_id', filters.empresa_id);
+    }
+    
+    if (filters.activo !== undefined) {
+      query = query.where('activo', filters.activo);
+    }
+    
+    if (filters.es_plantilla !== undefined) {
+      query = query.where('es_plantilla', filters.es_plantilla);
+    }
+    
+    query = query.orderBy('created_at', 'desc');
+
+    const forms = await query;
+    return forms.map(f => ({
+      ...f,
+      campos: typeof f.campos === 'string' ? JSON.parse(f.campos) : f.campos
+    }));
+  }
+
   static async findByEmpresaId(empresaId, options = {}) {
     let query = db('formularios').where({ empresa_id: empresaId });
     
@@ -63,12 +88,14 @@ class Formulario {
       es_plantilla: data.esPlantilla === true,
       categoria: data.categoria || null,
       estado: data.estado || 'borrador',
-      publicado_en: data.publicadoEn
+      publicado_en: data.publicadoEn,
+      asignacion: JSON.stringify(data.asignacion || { tipo: 'empresa', usuariosIds: [] })
     }).returning('*');
 
     return {
       ...form,
-      campos: typeof form.campos === 'string' ? JSON.parse(form.campos) : form.campos
+      campos: typeof form.campos === 'string' ? JSON.parse(form.campos) : form.campos,
+      asignacion: typeof form.asignacion === 'string' ? JSON.parse(form.asignacion) : (form.asignacion || { tipo: 'empresa', usuariosIds: [] })
     };
   }
 
@@ -82,9 +109,13 @@ class Formulario {
     if (data.metadata !== undefined) updateData.metadata = JSON.stringify(data.metadata);
     if (data.activo !== undefined) updateData.activo = data.activo;
     if (data.esPlantilla !== undefined) updateData.es_plantilla = data.esPlantilla;
+    if (data.es_plantilla !== undefined) updateData.es_plantilla = data.es_plantilla;
     if (data.categoria !== undefined) updateData.categoria = data.categoria;
     if (data.estado !== undefined) updateData.estado = data.estado;
     if (data.publicadoEn !== undefined) updateData.publicado_en = data.publicadoEn;
+    if (data.asignacion !== undefined) updateData.asignacion = JSON.stringify(data.asignacion);
+
+    updateData.updated_at = new Date();
 
     const [form] = await db('formularios')
       .where({ id })
@@ -93,7 +124,8 @@ class Formulario {
 
     return {
       ...form,
-      campos: typeof form.campos === 'string' ? JSON.parse(form.campos) : form.campos
+      campos: typeof form.campos === 'string' ? JSON.parse(form.campos) : form.campos,
+      asignacion: typeof form.asignacion === 'string' ? JSON.parse(form.asignacion) : (form.asignacion || { tipo: 'empresa', usuariosIds: [] })
     };
   }
 

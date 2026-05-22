@@ -7,6 +7,7 @@ const Formulario = require('../models-pg/Formulario');
 const Respuesta = require('../models-pg/Respuesta');
 const User = require('../models-pg/User');
 const Grupo = require('../models-pg/Grupo');
+const Empresa = require('../models-pg/Empresa');
 
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +19,7 @@ function getModels() {
     Respuesta,
     User,
     Grupo,
+    Empresa,
     isPostgres: true
   };
 }
@@ -25,8 +27,16 @@ function getModels() {
 // POST /api/formularios - Crear formulario
 exports.crearFormulario = async (req, res) => {
   try {
-    const { titulo, descripcion, campos, esPlantilla, categoria } = req.body;
+    const { titulo, descripcion, campos, esPlantilla, categoria, asignacion } = req.body;
     const empresaId = req.user.empresaId;
+
+    // Normalizar asignacion: default = toda la empresa
+    const asignacionFinal = {
+      tipo: asignacion?.tipo === 'usuarios' ? 'usuarios' : 'empresa',
+      usuariosIds: asignacion?.tipo === 'usuarios'
+        ? (Array.isArray(asignacion.usuariosIds) ? asignacion.usuariosIds.map(Number) : [])
+        : []
+    };
     
     // Validaciones básicas
     if (!titulo || titulo.trim().length === 0) {
@@ -87,8 +97,14 @@ exports.crearFormulario = async (req, res) => {
     // Validar cada campo según tipo
     const camposValidados = campos.map(campo => {
       // Generar ID si no tiene
-      if (!campo.id) {
-        campo.id = `campo_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      if (!campo.id && !campo._id) {
+        const generatedId = `campo_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        campo.id = generatedId;
+        campo._id = generatedId;
+      } else if (campo.id && !campo._id) {
+        campo._id = campo.id;
+      } else if (!campo.id && campo._id) {
+        campo.id = campo._id;
       }
 
       // Validaciones específicas por tipo
@@ -118,16 +134,16 @@ exports.crearFormulario = async (req, res) => {
     
     if (isPostgres) {
       // Crear formulario en PostgreSQL
-      const [formId] = await Formulario.create({
+      nuevoForm = await Formulario.create({
         titulo: titulo.trim(),
         descripcion: descripcion || '',
         campos: camposValidados,
-        empresa_id: req.user.empresaId,
-        creado_por: req.user._id || req.user.id,
-        es_plantilla: esPlantilla || false,
-        categoria: esPlantilla ? categoria : null
+        empresaId: esPlantilla ? 'sistema' : (req.user.empresaId || 'sistema'),
+        creadoPor: req.user._id || req.user.id,
+        esPlantilla: esPlantilla || false,
+        categoria: esPlantilla ? categoria : null,
+        asignacion: asignacionFinal
       });
-      nuevoForm = await Formulario.findById(formId);
     } else {
       // Crear formulario en MongoDB (código original)
       nuevoForm = new Formulario({
@@ -155,12 +171,12 @@ exports.crearFormulario = async (req, res) => {
     });
 
     // Incrementar contador de formularios de la empresa
-    const { Empresa } = getModels();
+    const EmpresaModel = require('../models-pg/Empresa');
     const empresa = req.empresa;
     // Solo incrementar si existe empresa (caso no superadmin)
     if (empresa) {
       if (isPostgres) {
-        await Empresa.incrementarCampo(req.user.empresaId, 'formularios');
+        await EmpresaModel.incrementarUsado(req.user.empresaId, 'formularios');
       } else {
         await empresa.incrementarContador('formularios');
       }
@@ -188,21 +204,55 @@ exports.obtenerFormularios = async (req, res) => {
     const { activo, esPlantilla } = req.query;
     const { Formulario, isPostgres } = getModels();
     const empresaId = req.user.empresaId;
+    const db = require('../db/knex');
 
     let formularios;
     
     if (isPostgres) {
-      // PostgreSQL query
-      const filters = {};
-      if (activo !== undefined) filters.activo = activo === 'true';
-      if (esPlantilla !== undefined) filters.es_plantilla = esPlantilla === 'true';
-      
-      // SuperAdmin puede ver todos los formularios
-      if (!(req.user.rol === 'superadmin' && req.query.todos === 'true')) {
-        filters.empresa_id = empresaId;
+      if (esPlantilla === 'true') {
+        // Plantillas del sistema (superadmin)
+        formularios = await Formulario.findByFilters({ es_plantilla: true, empresa_id: 'sistema', activo: activo !== undefined ? activo === 'true' : undefined });
+      } else if (req.user.rol === 'superadmin' && req.query.todos === 'true') {
+        // SuperAdmin viendo todo
+        const filters = { es_plantilla: false };
+        if (activo !== undefined) filters.activo = activo === 'true';
+        formularios = await Formulario.findByFilters(filters);
+      } else if (req.user.rol === 'gerente' || req.user.rol === 'superadmin') {
+        // Gerente ve todos los formularios de su empresa
+        const filters = { empresa_id: empresaId, es_plantilla: false };
+        if (activo !== undefined) filters.activo = activo === 'true';
+        formularios = await Formulario.findByFilters(filters);
+      } else {
+        // Empleado: solo ve formularios de su empresa donde tiene acceso
+        const userId = req.user._id || req.user.id;
+        let query = db('formularios')
+          .where('empresa_id', empresaId)
+          .where('es_plantilla', false)
+          .where('activo', true);
+        if (activo !== undefined) query = query.where('activo', activo === 'true');
+
+        const todos = await query.select('*').orderBy('created_at', 'desc');
+
+        // Filtrar por asignacion
+        formularios = todos.filter(f => {
+          let asig = f.asignacion;
+          if (typeof asig === 'string') {
+            try {
+              asig = JSON.parse(asig);
+            } catch (e) {
+              asig = null;
+            }
+          }
+          
+          asig = asig || { tipo: 'empresa', usuariosIds: [] };
+          
+          if (asig.tipo === 'empresa') return true;
+          if (asig.tipo === 'usuarios') {
+            return Array.isArray(asig.usuariosIds) && asig.usuariosIds.includes(Number(userId));
+          }
+          return false; // Seguro por defecto: ocultar si no coincide explícitamente
+        });
       }
-      
-      formularios = await Formulario.findByFilters(filters);
     } else {
       // MongoDB query (código original)
       const filtro = { empresaId };
@@ -247,11 +297,39 @@ exports.obtenerFormularioPorId = async (req, res) => {
       formulario = await Formulario.findById(id);
       
       // Verificar permisos si no es superadmin
-      if (req.user.rol !== 'superadmin' && formulario.empresa_id !== empresaId) {
+      if (req.user.rol !== 'superadmin' && formulario.empresa_id !== empresaId && formulario.empresa_id !== 'sistema') {
         return res.status(404).json({
           error: "Formulario no encontrado",
           code: "FORMULARIO_NOT_FOUND"
         });
+      }
+
+      // 🔒 Control de visibilidad para empleados
+      if (req.user.rol === 'empleado' && formulario.empresa_id !== 'sistema') {
+        let asig = formulario.asignacion;
+        if (typeof asig === 'string') {
+          try {
+            asig = JSON.parse(asig);
+          } catch (e) {
+            asig = null;
+          }
+        }
+        asig = asig || { tipo: 'empresa', usuariosIds: [] };
+        
+        if (asig.tipo === 'usuarios') {
+          const userId = req.user._id || req.user.id;
+          if (!Array.isArray(asig.usuariosIds) || !asig.usuariosIds.includes(Number(userId))) {
+            return res.status(403).json({
+              error: "No tienes permisos para acceder a este formulario",
+              code: "ACCESO_DENEGADO"
+            });
+          }
+        } else if (asig.tipo !== 'empresa') {
+          return res.status(403).json({
+            error: "No tienes permisos para acceder a este formulario",
+            code: "ACCESO_DENEGADO"
+          });
+        }
       }
     } else {
       // MongoDB query (código original)
@@ -289,16 +367,60 @@ exports.obtenerFormularioPorId = async (req, res) => {
 exports.actualizarFormulario = async (req, res) => {
   try {
     const { id } = req.params;
-    const { titulo, descripcion, campos, activo, esPlantilla, categoria } = req.body;
+    const { titulo, descripcion, campos, activo, esPlantilla, categoria, asignacion } = req.body;
     const { Formulario, isPostgres } = getModels();
     const empresaId = req.user.empresaId;
 
     let formulario;
     
+    let camposValidados;
+    if (campos) {
+      if (!Array.isArray(campos)) {
+        return res.status(400).json({
+          error: "Los campos del formulario deben ser un array",
+          code: "CAMPOS_INVALIDOS"
+        });
+      }
+      camposValidados = campos.map(campo => {
+        // Generar/sincronizar ID
+        if (!campo.id && !campo._id) {
+          const generatedId = `campo_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+          campo.id = generatedId;
+          campo._id = generatedId;
+        } else if (campo.id && !campo._id) {
+          campo._id = campo.id;
+        } else if (!campo.id && campo._id) {
+          campo.id = campo._id;
+        }
+
+        // Validaciones específicas por tipo
+        switch (campo.tipo) {
+          case 'cuadricula_unica':
+          case 'cuadricula_multiple':
+            if (!campo.filas || campo.filas.length === 0) campo.filas = ["Fila 1"];
+            if (!campo.columnas || campo.columnas.length === 0) campo.columnas = ["Columna 1"];
+            break;
+          case 'radio':
+          case 'multiple':
+          case 'dropdown':
+            if (!campo.opciones || campo.opciones.length === 0) {
+              campo.opciones = ["Opción 1"];
+            }
+            break;
+          case 'escala':
+            if (!campo.escalaConfig) {
+              campo.escalaConfig = { min: 1, max: 5, etiquetaMin: '', etiquetaMax: '' };
+            }
+            break;
+        }
+        return campo;
+      });
+    }
+
     if (isPostgres) {
       // PostgreSQL update
       formulario = await Formulario.findById(id);
-      if (!formulario || formulario.empresa_id !== empresaId) {
+      if (!formulario || (req.user.rol !== 'superadmin' && formulario.empresa_id !== empresaId)) {
         return res.status(404).json({
           error: "Formulario no encontrado",
           code: "FORMULARIO_NOT_FOUND"
@@ -308,10 +430,18 @@ exports.actualizarFormulario = async (req, res) => {
       const updateData = {};
       if (titulo) updateData.titulo = titulo.trim();
       if (descripcion !== undefined) updateData.descripcion = descripcion;
-      if (campos) updateData.campos = campos;
+      if (campos) updateData.campos = camposValidados;
       if (activo !== undefined) updateData.activo = activo;
       if (esPlantilla !== undefined) updateData.es_plantilla = esPlantilla;
       if (categoria !== undefined) updateData.categoria = categoria;
+      if (asignacion !== undefined) {
+        updateData.asignacion = {
+          tipo: asignacion.tipo === 'usuarios' ? 'usuarios' : 'empresa',
+          usuariosIds: asignacion.tipo === 'usuarios'
+            ? (Array.isArray(asignacion.usuariosIds) ? asignacion.usuariosIds.map(Number) : [])
+            : []
+        };
+      }
       
       await Formulario.update(id, updateData);
       formulario = await Formulario.findById(id); // Refresh
@@ -329,7 +459,7 @@ exports.actualizarFormulario = async (req, res) => {
       if (titulo) formulario.titulo = titulo.trim();
       if (descripcion !== undefined) formulario.descripcion = descripcion;
       if (campos) {
-        formulario.campos = campos;
+        formulario.campos = camposValidados;
         formulario.markModified('campos');
       }
       if (activo !== undefined) formulario.activo = activo;
@@ -364,7 +494,7 @@ exports.eliminarFormulario = async (req, res) => {
     if (isPostgres) {
       // PostgreSQL soft delete
       const formulario = await Formulario.findById(id);
-      if (!formulario || formulario.empresa_id !== empresaId) {
+      if (!formulario || (req.user.rol !== 'superadmin' && formulario.empresa_id !== empresaId)) {
         return res.status(404).json({
           error: "Formulario no encontrado",
           code: "FORMULARIO_NOT_FOUND"
@@ -413,7 +543,7 @@ exports.toggleActivo = async (req, res) => {
     if (isPostgres) {
       // PostgreSQL toggle
       formulario = await Formulario.findById(id);
-      if (!formulario || formulario.empresa_id !== empresaId) {
+      if (!formulario || (req.user.rol !== 'superadmin' && formulario.empresa_id !== empresaId)) {
         return res.status(404).json({
           error: "Formulario no encontrado",
           code: "FORMULARIO_NOT_FOUND"

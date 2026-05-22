@@ -44,16 +44,32 @@ const reportesController = {
     try {
       const { empresaId } = req.params;
       
-      // Verificar acceso
-      if (req.user.rol !== 'superadmin' && req.user.empresa_id !== empresaId) {
+      let targetEmpresaId = empresaId;
+      let empresaRecord = null;
+      if (!isNaN(empresaId)) {
+        empresaRecord = await EmpresaPG.findById(Number(empresaId));
+        if (empresaRecord) {
+          targetEmpresaId = empresaRecord.empresa_id;
+        }
+      }
+      
+      // Verificar acceso - acepta coincidencia por slug O por ID numérico
+      const userEmpId = req.user.empresa_id;
+      const hasAccess =
+        req.user.rol === 'superadmin' ||
+        userEmpId === targetEmpresaId ||
+        (empresaRecord && String(userEmpId) === String(empresaRecord.id));
+
+      if (!hasAccess) {
+        console.log('❌ dashboardEmpresa - Sin acceso:', { userEmpId, targetEmpresaId, empresaRecord: empresaRecord?.id });
         return res.status(403).json({ error: 'Sin acceso a esta empresa' });
       }
 
       const [limites, actividadForms, actividadUsers, camposPopulares] = await Promise.all([
-        EmpresaPG.verificarLimites(empresaId),
-        Reportes.actividadFormularios(empresaId, 30),
-        Reportes.actividadUsuarios(empresaId, 30),
-        Reportes.camposPopulares(empresaId)
+        EmpresaPG.verificarLimites(targetEmpresaId),
+        Reportes.actividadFormularios(targetEmpresaId, 30),
+        Reportes.actividadUsuarios(targetEmpresaId, 30),
+        Reportes.camposPopulares(targetEmpresaId)
       ]);
 
       // Calcular tendencia (comparar con mes anterior)
@@ -273,6 +289,109 @@ const reportesController = {
     } catch (error) {
       console.error('Error en reporteFeatureAdoption:', error);
       res.status(500).json({ error: 'Error generando reporte', detalle: error.message });
+    }
+  },
+
+  // GET /api/reportes/empresa/:empresaId/sabana
+  // Reporte de sábana de respuestas consolidadas de la empresa para Gerente
+  getSabanaReporte: async (req, res) => {
+    try {
+      const { empresaId } = req.params;
+      const { formularioId, usuarioId, fechaInicio, fechaFin } = req.query;
+
+      let targetEmpresaId = empresaId;
+      let empresaRecord = null;
+      if (!isNaN(empresaId)) {
+        empresaRecord = await EmpresaPG.findById(Number(empresaId));
+        if (empresaRecord) {
+          targetEmpresaId = empresaRecord.empresa_id;
+        }
+      } else {
+        // Viene como slug directamente — buscar por empresa_id slug
+        empresaRecord = await EmpresaPG.findByEmpresaId(empresaId);
+      }
+
+      // Verificar acceso - acepta coincidencia por slug O por ID numérico
+      const userEmpId = req.user.empresa_id;
+      const hasAccess =
+        req.user.rol === 'superadmin' ||
+        userEmpId === targetEmpresaId ||
+        (empresaRecord && String(userEmpId) === String(empresaRecord.id));
+
+      if (!hasAccess) {
+        console.log('❌ getSabanaReporte - Sin acceso:', {
+          userEmpId,
+          targetEmpresaId,
+          empresaRecordId: empresaRecord?.id,
+          userRol: req.user.rol
+        });
+        return res.status(403).json({ error: 'Sin acceso a esta empresa' });
+      }
+
+      const db = require('../db/knex');
+
+      // Construir lista de todos los valores posibles para empresa_id
+      // (algunos registros usan el slug, otros el ID numérico como string)
+      const posiblesEmpresaIds = new Set([String(empresaId), targetEmpresaId]);
+      if (empresaRecord?.id) posiblesEmpresaIds.add(String(empresaRecord.id));
+      if (empresaRecord?.empresa_id) posiblesEmpresaIds.add(empresaRecord.empresa_id);
+      const empresaIdsArray = [...posiblesEmpresaIds].filter(Boolean);
+
+      console.log('🔍 getSabanaReporte buscando con empresa_ids:', empresaIdsArray);
+
+      let query = db('respuestas as r')
+        .select(
+          'r.id as respuesta_id',
+          'r.formulario_id',
+          'f.titulo as formulario_titulo',
+          'f.campos as formulario_campos',
+          'r.usuario_id',
+          'u.nombre as usuario_nombre',
+          'u.email as usuario_email',
+          'r.datos',
+          'r.archivos',
+          'r.fecha_envio',
+          'r.estado'
+        )
+        .leftJoin('formularios as f', 'f.id', 'r.formulario_id')
+        .leftJoin('users as u', 'u.id', 'r.usuario_id')
+        .whereIn('r.empresa_id', empresaIdsArray);
+
+      // Aplicar filtros opcionales
+      if (formularioId) {
+        query = query.where('r.formulario_id', formularioId);
+      }
+      if (usuarioId) {
+        query = query.where('r.usuario_id', usuarioId);
+      }
+      if (fechaInicio) {
+        query = query.where('r.fecha_envio', '>=', new Date(fechaInicio));
+      }
+      if (fechaFin) {
+        const fin = new Date(fechaFin);
+        fin.setHours(23, 59, 59, 999);
+        query = query.where('r.fecha_envio', '<=', fin);
+      }
+
+      query = query.orderBy('r.fecha_envio', 'desc');
+
+      const respuestas = await query;
+
+      // Parsear campos JSON en Postgres
+      const dataProcesada = respuestas.map(r => ({
+        ...r,
+        datos: typeof r.datos === 'string' ? JSON.parse(r.datos) : r.datos,
+        archivos: typeof r.archivos === 'string' ? JSON.parse(r.archivos) : r.archivos,
+        formulario_campos: typeof r.formulario_campos === 'string' ? JSON.parse(r.formulario_campos) : r.formulario_campos
+      }));
+
+      res.json({
+        exito: true,
+        data: dataProcesada
+      });
+    } catch (error) {
+      console.error('Error en getSabanaReporte:', error);
+      res.status(500).json({ error: 'Error generando reporte sábana', detalle: error.message });
     }
   }
 };

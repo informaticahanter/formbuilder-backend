@@ -55,15 +55,19 @@ class Pago {
       monto: data.monto,
       moneda: data.moneda || 'USD',
       status: data.status || 'pendiente',
-      metodo_pago: data.metodoPago,
-      fecha_peticion: new Date(),
-      fecha_aprobacion: data.fechaAprobacion,
-      transaction_id: data.transactionId,
+      metodo: data.metodo || data.metodoPago || 'transferencia',
+      periodo: data.periodo || 'mensual',
+      referencia_externa: data.referenciaExterna || data.referenciaBancaria,
+      comprobante_url: data.comprobanteUrl,
+      notas: data.notas || data.notasSolicitante,
+      fecha_peticion: data.fechaPeticion || new Date(),
+      fecha_revision: data.fechaRevision,
+      fecha_expiracion: data.fechaExpiracion,
       metadata: JSON.stringify(data.metadata || {}),
-      datos_pago: JSON.stringify(data.datosPago || {})
+      datos_transaccion: JSON.stringify(data.datosTransaccion || data.datosPago || {})
     }).returning('*');
     
-    return pago;
+    return this._parseJsonFields(pago);
   }
 
   static async update(id, data) {

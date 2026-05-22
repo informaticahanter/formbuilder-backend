@@ -13,7 +13,8 @@ class Plan {
       query = query.where({ is_active: options.isActive });
     }
     
-    return await query.orderBy('orden', 'asc');
+    const planes = await query.orderBy('orden', 'asc');
+    return planes.map(p => this._parseJsonFields(p));
   }
 
   static async findById(id) {
@@ -97,6 +98,11 @@ class Plan {
     
     return {
       ...plan,
+      _id: plan.id,
+      precioMensual: plan.precio_mensual,
+      precioAnual: plan.precio_anual,
+      isActive: plan.is_active,
+      isPublico: plan.is_publico,
       limites: typeof plan.limites === 'string' ? JSON.parse(plan.limites) : plan.limites,
       caracteristicas: typeof plan.caracteristicas === 'string' ? JSON.parse(plan.caracteristicas) : plan.caracteristicas,
       metadata: typeof plan.metadata === 'string' ? JSON.parse(plan.metadata) : plan.metadata

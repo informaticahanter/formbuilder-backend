@@ -10,6 +10,7 @@ const User = require('../models-pg/User');
 const Formulario = require('../models-pg/Formulario');
 const Grupo = require('../models-pg/Grupo');
 const Cupon = require('../models-pg/Cupon');
+const Respuesta = require('../models-pg/Respuesta');
 
 // Helper para obtener modelos según feature flag
 function getModels() {
@@ -21,6 +22,7 @@ function getModels() {
     Formulario,
     Grupo,
     Cupon,
+    Respuesta,
     isPostgres: true
   };
 }
@@ -73,11 +75,11 @@ exports.getUsage = async (req, res) => {
         alerta: formulariosCount >= limites.formularios * 0.9
       },
       almacenamiento: {
-        usado: parseFloat((isPostgres ? empresa.usados_storage : empresa.usados?.storage || 0).toFixed(2)),
+        usado: parseFloat((empresa.usados?.storage !== undefined ? empresa.usados.storage : (empresa.usados_storage || 0)).toFixed(2)),
         limite: limites.storage,
-        disponible: parseFloat((limites.storage - (isPostgres ? empresa.usados_storage : empresa.usados?.storage || 0)).toFixed(2)),
-        porcentaje: Math.round(((isPostgres ? empresa.usados_storage : empresa.usados?.storage || 0) / limites.storage) * 100),
-        alerta: (empresa.usados?.storage || 0) >= limites.storage * 0.9
+        disponible: parseFloat((limites.storage - (empresa.usados?.storage !== undefined ? empresa.usados.storage : (empresa.usados_storage || 0))).toFixed(2)),
+        porcentaje: Math.round(((empresa.usados?.storage !== undefined ? empresa.usados.storage : (empresa.usados_storage || 0)) / limites.storage) * 100),
+        alerta: (empresa.usados?.storage !== undefined ? empresa.usados.storage : (empresa.usados_storage || 0)) >= limites.storage * 0.9
       },
       grupos: {
         usado: gruposCount,
@@ -170,18 +172,33 @@ exports.getLimits = async (req, res) => {
 exports.getEmpresaInfo = async (req, res) => {
   try {
     const empresaId = req.user.empresaId;
-    
-    // Cambiado de findById a findOne buscando por empresaId (slug)
-    const empresa = await Empresa.findOne({ empresaId })
-      .select('-isDeleted -deletedAt');
+    const empresa = req.empresa || await (async () => {
+      let emp = null;
+      const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+      if (isNumeric) {
+        try {
+          emp = await Empresa.findById(empresaId);
+        } catch (e) {
+          console.warn('Advertencia al buscar empresa por ID numérico en getEmpresaInfo:', e.message);
+        }
+      }
+      if (!emp) {
+        emp = await Empresa.findByEmpresaId(empresaId);
+      }
+      return emp;
+    })();
     
     if (!empresa) {
-      return res.status(404).json({ error: 'Empresa no encontrada' });
+      return res.status(404).json({ error: 'Empresa no encontrada', code: 'EMPRESA_NOT_FOUND' });
     }
     
     res.json({
       exito: true,
-      data: empresa
+      data: {
+        ...empresa,
+        empresaId: empresa.empresaId || empresa.empresa_id || null,
+        plan: empresa.plan || empresa.plan_config || null
+      }
     });
     
   } catch (error) {
@@ -198,36 +215,42 @@ exports.getEmpresaInfo = async (req, res) => {
  * Métricas detalladas de la empresa
  */
 exports.getEmpresaMetrics = async (req, res) => {
+  const db = require('../db/knex');
   try {
     const empresaId = req.user.empresaId;
-    const Formulario = require('../models/Formulario');
-    const Respuesta = require('../models/Respuesta');
-    const User = require('../models/User');
     
-    const empresa = await Empresa.findOne({ empresaId });
+    // Buscar la empresa por ID numérico o slug
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        empresa = await Empresa.findById(empresaId);
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en getEmpresaMetrics:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
+    
     if (!empresa) {
       return res.status(404).json({ error: 'Empresa no encontrada' });
     }
     
-    // Obtener métricas en paralelo
+    // Obtener métricas en paralelo utilizando Postgres models
     const [totalFormularios, totalRespuestas, totalUsuarios, respuestasPorMes] = await Promise.all([
-      Formulario.countDocuments({ empresaId }),
-      Respuesta.countDocuments({ empresaId }),
-      User.countDocuments({ empresaId }),
-      Respuesta.aggregate([
-        { $match: { empresaId } },
-        {
-          $group: {
-            _id: {
-              year: { $year: '$fechaEnvio' },
-              month: { $month: '$fechaEnvio' }
-            },
-            count: { $sum: 1 }
-          }
-        },
-        { $sort: { '_id.year': -1, '_id.month': -1 } },
-        { $limit: 6 }
-      ])
+      Formulario.countByEmpresa(empresa.empresa_id),
+      Respuesta.countByEmpresa(empresa.empresa_id),
+      User.countByEmpresa(empresa.empresa_id),
+      db('respuestas')
+        .select(
+          db.raw("DATE_TRUNC('month', fecha_envio)::date as mes"),
+          db.raw("COUNT(*) as count")
+        )
+        .where({ empresa_id: empresa.empresa_id })
+        .groupBy(db.raw("DATE_TRUNC('month', fecha_envio)::date"))
+        .orderBy(db.raw("DATE_TRUNC('month', fecha_envio)::date"), 'desc')
+        .limit(6)
     ]);
     
     res.json({
@@ -236,7 +259,7 @@ exports.getEmpresaMetrics = async (req, res) => {
         empresa: {
           nombre: empresa.nombre,
           status: empresa.status,
-          plan: empresa.plan
+          plan: empresa.plan_config
         },
         totales: {
           formularios: totalFormularios,
@@ -244,13 +267,16 @@ exports.getEmpresaMetrics = async (req, res) => {
           usuarios: totalUsuarios,
           storage: empresa.usados?.storage || 0
         },
-        limites: empresa.plan?.limites || {},
+        limites: empresa.plan_config?.limites || {},
         usados: empresa.usados || {},
         actividad: {
-          respuestasPorMes: respuestasPorMes.map(r => ({
-            mes: `${r._id.year}-${r._id.month.toString().padStart(2, '0')}`,
-            count: r.count
-          }))
+          respuestasPorMes: respuestasPorMes.map(r => {
+            const date = new Date(r.mes);
+            return {
+              mes: `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`,
+              count: parseInt(r.count)
+            };
+          })
         }
       }
     });
@@ -269,34 +295,42 @@ exports.getEmpresaMetrics = async (req, res) => {
  */
 exports.updateEmpresa = async (req, res) => {
   try {
-    // CAMBIO: Se usa req.user.empresaId para encontrar la empresa por slug
     const empresaId = req.user.empresaId;
     const { nombre, branding, contacto } = req.body;
     
     console.log('🔍 Intentando actualizar empresa:', empresaId);
     console.log('🔍 Datos recibidos:', { nombre, branding, contacto });
 
-    const updateData = {};
-    if (nombre) updateData.nombre = nombre;
-    if (branding) updateData.branding = branding;
-    if (contacto) updateData.contacto = contacto;
-    
-    // Cambiado de findByIdAndUpdate a findOneAndUpdate usando empresaId
-    const empresa = await Empresa.findOneAndUpdate(
-      { empresaId },
-      { $set: updateData },
-      { new: true, runValidators: true }
-    );
+    // Buscar la empresa por ID numérico o slug
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        empresa = await Empresa.findById(empresaId);
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en updateEmpresa:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
     
     if (!empresa) {
       console.log('❌ Empresa no encontrada:', empresaId);
       return res.status(404).json({ error: 'Empresa no encontrada' });
     }
+
+    const updateData = {};
+    if (nombre) updateData.nombre = nombre;
+    if (branding) updateData.branding = branding;
+    if (contacto) updateData.contacto = contacto;
+    
+    const empresaActualizada = await Empresa.update(empresa.id, updateData);
     
     res.json({
       exito: true,
       mensaje: 'Empresa actualizada exitosamente',
-      data: empresa
+      data: empresaActualizada
     });
     
   } catch (error) {
@@ -396,7 +430,11 @@ exports.solicitarPago = async (req, res) => {
     // Verificar archivo de comprobante
     let comprobanteUrl = null;
     if (req.file) {
-      comprobanteUrl = req.file.path;
+      comprobanteUrl = req.file.path.replace(/\\/g, '/');
+      const idx = comprobanteUrl.toLowerCase().indexOf('uploads/');
+      if (idx !== -1) {
+        comprobanteUrl = comprobanteUrl.substring(idx);
+      }
     }
     
     if (!comprobanteUrl && metodoPago !== 'tarjeta') {
@@ -410,9 +448,19 @@ exports.solicitarPago = async (req, res) => {
       });
     }
     
-    // Obtener ObjectId de la empresa
-    const Empresa = require('../models/Empresa');
-    const empresa = await Empresa.findOne({ empresaId });
+    // Obtener la empresa por ID numérico o slug
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        empresa = await Empresa.findById(empresaId);
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en solicitarPago:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
     
     if (!empresa) {
       return res.status(404).json({
@@ -421,35 +469,31 @@ exports.solicitarPago = async (req, res) => {
       });
     }
     
-    console.log('✅ Empresa encontrada para pago, ObjectId:', empresa._id);
+    console.log('✅ Empresa encontrada para pago, slug:', empresa.empresa_id);
     
     // Crear solicitud de pago
-    const pago = new Pago({
-      empresaId: empresa._id, // Usar ObjectId no string
+    const pago = await Pago.create({
+      empresaId: empresa.empresa_id,
       planId,
       monto: montoFinal,
       moneda: 'MXN',
-      tipoPago: 'renovacion',
-      periodo: {
-        tipo: periodo,
-        meses: periodo === 'anual' ? 12 : 1
-      },
-      cuponAplicado,
       metodoPago: metodoPago || 'transferencia',
+      periodo: periodo,
       referenciaBancaria,
       comprobanteUrl,
       notasSolicitante,
       status: 'pendiente',
-      fechaPeticion: new Date()
+      metadata: {
+        cuponAplicado,
+        tipoPago: 'renovacion'
+      }
     });
-    
-    await pago.save();
     
     // Si se usó cupón, registrar el uso
     if (cuponAplicado) {
-      const cupon = await Cupon.findOne({ codigo: cuponAplicado.codigo });
+      const cupon = await Cupon.findByCodigo(cuponAplicado.codigo);
       if (cupon) {
-        await cupon.usar(empresaId);
+        await Cupon.incrementarUso(cupon.id);
       }
     }
     
@@ -457,7 +501,7 @@ exports.solicitarPago = async (req, res) => {
       exito: true,
       mensaje: 'Solicitud de pago enviada exitosamente',
       data: {
-        pagoId: pago._id,
+        pagoId: pago.id,
         status: pago.status,
         montoFinal,
         descuentoAplicado: cuponAplicado ? (monto - montoFinal) : 0,
@@ -479,6 +523,7 @@ exports.solicitarPago = async (req, res) => {
  * Ver historial de pagos de la empresa
  */
 exports.getHistorialPagos = async (req, res) => {
+  const db = require('../db/knex');
   try {
     console.log('🔍 getHistorialPagos iniciado');
     console.log('   - req.user:', req.user?.email, '| empresaId:', req.user?.empresaId);
@@ -495,9 +540,19 @@ exports.getHistorialPagos = async (req, res) => {
     
     console.log('📚 Buscando pagos para empresa:', empresaId);
     
-    // PRIMERO: Buscar la empresa para obtener su ObjectId
-    const Empresa = require('../models/Empresa');
-    const empresa = await Empresa.findOne({ empresaId }); // empresaId es el slug/string
+    // Buscar la empresa por ID numérico o slug
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        empresa = await Empresa.findById(empresaId);
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en getHistorialPagos:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
     
     if (!empresa) {
       console.error('❌ Empresa no encontrada con empresaId:', empresaId);
@@ -507,24 +562,60 @@ exports.getHistorialPagos = async (req, res) => {
       });
     }
     
-    console.log('✅ Empresa encontrada, ObjectId:', empresa._id);
+    console.log('✅ Empresa encontrada, slug:', empresa.empresa_id);
     
-    // SEGUNDO: Buscar pagos usando el ObjectId de la empresa
-    const pagos = await Pago.find({ empresaId: empresa._id })
-      .populate('planId', 'nombre')
-      .populate('revisadoPor', 'nombre')
-      .sort({ fechaPeticion: -1 });
+    // Buscar pagos usando el slug de la empresa
+    const pagos = await db('pagos')
+      .where({ empresa_id: empresa.empresa_id })
+      .orderBy('fecha_peticion', 'desc');
     
     console.log('✅ Pagos encontrados:', pagos.length);
     
+    // Formatear pagos para compatibilidad con el frontend
+    const formattedPagos = await Promise.all(pagos.map(async (p) => {
+      const plan = p.plan_id ? await db('planes').where({ id: p.plan_id }).first() : null;
+      const revisor = p.p_revisado_por ? await db('users').where({ id: p.p_revisado_por }).first() : null;
+      
+      return {
+        _id: p.id,
+        id: p.id,
+        empresaId: {
+          _id: empresa.empresa_id,
+          nombre: empresa.nombre,
+          slug: empresa.empresa_id
+        },
+        planId: p.plan_id ? {
+          _id: p.plan_id,
+          nombre: plan ? plan.nombre : 'Plan Desconocido'
+        } : null,
+        revisadoPor: p.revisado_por ? {
+          _id: p.revisado_por,
+          nombre: revisor ? revisor.nombre : 'Usuario',
+          email: revisor ? revisor.email : ''
+        } : null,
+        metodo: p.metodo,
+        monto: parseFloat(p.monto),
+        moneda: p.moneda,
+        periodo: p.periodo,
+        referenciaExterna: p.referencia_externa,
+        referenciaBancaria: p.referencia_externa, // Duplicar para compatibilidad
+        comprobanteUrl: p.comprobante_url,
+        notas: p.notas,
+        status: p.status,
+        motivoRechazo: p.motivo_rechazo,
+        fechaPeticion: p.fecha_peticion,
+        fechaRevision: p.fecha_revision,
+        fechaExpiracion: p.fecha_expiracion
+      };
+    }));
+    
     res.json({
       exito: true,
-      data: pagos
+      data: formattedPagos
     });
     
   } catch (error) {
     console.error('❌ Error en getHistorialPagos:', error);
-    console.error('   - Stack:', error.stack);
     res.status(500).json({
       error: 'Error obteniendo historial de pagos',
       detalle: error.message
@@ -541,7 +632,20 @@ exports.solicitarUpgrade = async (req, res) => {
     const empresaId = req.user.empresaId;
     const { nuevoPlanId } = req.body;
 
-    const empresa = await Empresa.findOne({ empresaId });
+    // Buscar la empresa por ID numérico o slug
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        empresa = await Empresa.findById(empresaId);
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en solicitarUpgrade:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
+
     if (!empresa) {
       return res.status(404).json({ error: 'Empresa no encontrada' });
     }
@@ -551,45 +655,51 @@ exports.solicitarUpgrade = async (req, res) => {
       return res.status(404).json({ error: 'Plan no encontrado' });
     }
 
-    const planActual = empresa.plan;
+    const planActual = typeof empresa.plan_config === 'string'
+      ? JSON.parse(empresa.plan_config)
+      : (empresa.plan_config || {});
+
     const esUpgrade = nuevoPlan.precioMensual > (planActual?.precio || 0);
 
     if (!esUpgrade) {
       const [usuariosCount, formulariosCount] = await Promise.all([
-        User.countDocuments({ empresaId }),
-        Formulario.countDocuments({ empresaId })
+        User.countByEmpresa(empresa.empresa_id),
+        Formulario.countByEmpresa(empresa.empresa_id)
       ]);
 
-      if (usuariosCount > nuevoPlan.caracteristicas.maxUsuarios) {
+      const maxUsuarios = nuevoPlan.limites?.usuarios || 5;
+      const maxFormularios = nuevoPlan.limites?.formularios || 10;
+
+      if (usuariosCount > maxUsuarios) {
         return res.status(400).json({
           error: 'No puede cambiar a este plan. Tiene más usuarios que el límite permitido.',
           usuariosActuales: usuariosCount,
-          limiteNuevo: nuevoPlan.caracteristicas.maxUsuarios
+          limiteNuevo: maxUsuarios
         });
       }
 
-      if (formulariosCount > nuevoPlan.caracteristicas.maxFormularios) {
+      if (formulariosCount > maxFormularios) {
         return res.status(400).json({
           error: 'No puede cambiar a este plan. Tiene más formularios que el límite permitido.',
           formulariosActuales: formulariosCount,
-          limiteNuevo: nuevoPlan.caracteristicas.maxFormularios
+          limiteNuevo: maxFormularios
         });
       }
     }
 
-    empresa.plan = {
-      id: nuevoPlanId,
+    const planConfig = {
+      id: nuevoPlan.id,
       nombre: nuevoPlan.nombre,
       precio: nuevoPlan.precioMensual,
       limites: {
-        usuarios: nuevoPlan.caracteristicas.maxUsuarios,
-        formularios: nuevoPlan.caracteristicas.maxFormularios,
-        storage: (nuevoPlan.caracteristicas.almacenamientoGB || 1) * 1024,
-        respuestas: nuevoPlan.caracteristicas.maxRespuestas || 1000
+        usuarios: nuevoPlan.limites?.usuarios || 5,
+        formularios: nuevoPlan.limites?.formularios || 10,
+        storage: nuevoPlan.limites?.storage || 100,
+        respuestas: nuevoPlan.limites?.respuestas || 1000
       }
     };
 
-    await empresa.save();
+    await Empresa.update(empresa.id, { plan: planConfig });
 
     res.json({
       exito: true,
@@ -598,11 +708,7 @@ exports.solicitarUpgrade = async (req, res) => {
         planAnterior: planActual?.nombre || 'N/A',
         planNuevo: nuevoPlan.nombre,
         tipoCambio: esUpgrade ? 'upgrade' : 'downgrade',
-        nuevosLimites: {
-          usuarios: nuevoPlan.caracteristicas.maxUsuarios,
-          formularios: nuevoPlan.caracteristicas.maxFormularios,
-          almacenamiento: nuevoPlan.caracteristicas.almacenamientoGB
-        }
+        nuevosLimites: planConfig.limites
       }
     });
 
@@ -826,5 +932,37 @@ exports.asignarFormularioAGrupo = async (req, res) => {
     res.status(500).json({
       error: error.message || 'Error asignando formulario al grupo'
     });
+  }
+};
+
+/**
+ * GET /api/empresa/empleados
+ * Devuelve lista de empleados activos de la empresa del gerente.
+ * Usado por el constructor de formularios para el selector de asignación.
+ */
+exports.getUsuariosEmpleados = async (req, res) => {
+  const db = require('../db/knex');
+  try {
+    const empresaId = req.user.empresaId;
+
+    const empleados = await db('users')
+      .where('empresa_id', empresaId)
+      .where('rol', 'empleado')
+      .where('is_active', true)
+      .select('id', 'nombre', 'email', 'foto_url')
+      .orderBy('nombre', 'asc');
+
+    res.json({
+      exito: true,
+      data: empleados.map(u => ({
+        id: u.id,
+        nombre: u.nombre,
+        email: u.email,
+        fotoUrl: u.foto_url || null
+      }))
+    });
+  } catch (error) {
+    console.error('Error en getUsuariosEmpleados:', error);
+    res.status(500).json({ error: 'Error obteniendo empleados' });
   }
 };

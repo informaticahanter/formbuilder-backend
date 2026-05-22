@@ -88,4 +88,10 @@ router.get('/feature-adoption',
   reportesController.reporteFeatureAdoption
 );
 
+// Reporte Sábana de Datos para Gerentes
+// GET /api/reportes/empresa/:empresaId/sabana
+router.get('/empresa/:empresaId/sabana', 
+  reportesController.getSabanaReporte
+);
+
 module.exports = router;

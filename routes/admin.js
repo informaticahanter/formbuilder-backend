@@ -31,17 +31,17 @@ router.post('/empresas', verifyToken, requireSuperAdmin, adminController.crearEm
 router.put('/empresas/:id', verifyToken, requireSuperAdmin, adminController.updateEmpresa);
 
 // PATCH /api/admin/empresas/:id/suspender - Suspender empresa
-// router.patch('/empresas/:id/suspender', auth, requireSuperAdmin, adminController.suspenderEmpresa);
+router.patch('/empresas/:id/suspender', verifyToken, requireSuperAdmin, adminController.suspenderEmpresa);
 
 // PATCH /api/admin/empresas/:id/activar - Activar empresa
-// router.patch('/empresas/:id/activar', auth, requireSuperAdmin, adminController.activarEmpresa);
+router.patch('/empresas/:id/activar', verifyToken, requireSuperAdmin, adminController.activarEmpresa);
 
 // ==================== PLANES ====================
 
 // GET /api/admin/planes - Listar todos los planes (admin)
 router.get('/planes', verifyToken, requireSuperAdmin, async (req, res) => {
   try {
-    const planes = await Plan.find().sort({ orden: 1 });
+    const planes = await Plan.findAll();
     res.json({ exito: true, data: planes });
   } catch (error) {
     res.status(500).json({ error: 'Error obteniendo planes' });
@@ -60,16 +60,11 @@ router.patch('/planes/:id/toggle', verifyToken, requireSuperAdmin, async (req, r
     const plan = await Plan.findById(req.params.id);
     if (!plan) return res.status(404).json({ error: 'Plan no encontrado' });
     
-    // Usar findByIdAndUpdate para asegurar la actualización directa
-    const updatedPlan = await Plan.findByIdAndUpdate(
-      req.params.id,
-      { isActive: !plan.isActive },
-      { new: true, runValidators: true }
-    );
+    const updatedPlan = await Plan.update(req.params.id, { isActive: !plan.is_active });
     
     res.json({
       exito: true,
-      mensaje: `Plan ${updatedPlan.isActive ? 'activado' : 'desactivado'}`,
+      mensaje: `Plan ${updatedPlan.is_active ? 'activado' : 'desactivado'}`,
       data: updatedPlan
     });
   } catch (error) {
@@ -94,7 +89,7 @@ router.patch('/pagos/:id/rechazar', verifyToken, requireSuperAdmin, adminControl
 // GET /api/admin/cupones - Listar cupones
 router.get('/cupones', verifyToken, requireSuperAdmin, async (req, res) => {
   try {
-    const cupones = await Cupon.find().sort({ createdAt: -1 });
+    const cupones = await Cupon.findAll();
     res.json({ exito: true, data: cupones });
   } catch (error) {
     res.status(500).json({ error: 'Error obteniendo cupones' });
@@ -110,13 +105,12 @@ router.patch('/cupones/:id/toggle', verifyToken, requireSuperAdmin, async (req, 
     const cupon = await Cupon.findById(req.params.id);
     if (!cupon) return res.status(404).json({ error: 'Cupón no encontrado' });
     
-    cupon.isActive = !cupon.isActive;
-    await cupon.save();
+    const updatedCupon = await Cupon.update(req.params.id, { isActive: !cupon.is_active });
     
     res.json({
       exito: true,
-      mensaje: `Cupón ${cupon.isActive ? 'activado' : 'desactivado'}`,
-      data: cupon
+      mensaje: `Cupón ${updatedCupon.is_active ? 'activado' : 'desactivado'}`,
+      data: updatedCupon
     });
   } catch (error) {
     console.error('Error toggling coupon:', error);

@@ -34,6 +34,12 @@ router.delete('/:id',
   usuarioController.eliminarUsuario
 );
 
+// PUT /api/usuarios/:id - Actualizar usuario del equipo
+router.put('/:id',
+  requireRole(['gerente', 'superadmin']),
+  usuarioController.actualizarUsuario
+);
+
 // PATCH /api/usuarios/:id/activar - Activar/desactivar usuario
 router.patch('/:id/activar',
   requireRole(['gerente', 'superadmin']),

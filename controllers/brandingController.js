@@ -1,5 +1,12 @@
-// controllers/brandingController.js - Controlador de Branding (Contrato v1.0)
+// controllers/brandingController.js - Controlador de Branding (PostgreSQL puro)
 const Empresa = require('../models-pg/Empresa');
+
+// Helper: parsear JSONB branding de forma segura
+const parseBranding = (empresa) => {
+  const raw = empresa.branding;
+  if (!raw) return {};
+  return typeof raw === 'string' ? JSON.parse(raw) : raw;
+};
 
 // GET /api/empresa/branding
 exports.getBranding = async (req, res) => {
@@ -13,21 +20,24 @@ exports.getBranding = async (req, res) => {
       });
     }
 
+    const branding = parseBranding(empresa);
+
     res.json({
       exito: true,
       data: {
-        nombreApp: empresa.branding.nombreApp,
-        logoUrl: empresa.branding.logoUrl,
-        colorPrimario: empresa.branding.colorPrimario,
-        colorSecundario: empresa.branding.colorSecundario,
-        favicon: empresa.branding.favicon
+        nombreApp:       branding.nombreApp       || empresa.nombre || '',
+        logoUrl:         branding.logoUrl         || null,
+        colorPrimario:   branding.colorPrimario   || '#3B82F6',
+        colorSecundario: branding.colorSecundario || '#1E293B',
+        favicon:         branding.favicon         || null
       }
     });
   } catch (error) {
     console.error('Error en getBranding:', error);
     res.status(500).json({
       error: 'Error obteniendo branding',
-      code: 'SERVER_ERROR'
+      code: 'SERVER_ERROR',
+      detalle: error.message
     });
   }
 };
@@ -35,7 +45,7 @@ exports.getBranding = async (req, res) => {
 // PUT /api/empresa/branding
 exports.updateBranding = async (req, res) => {
   try {
-    const { nombreApp, colorPrimario, colorSecundario } = req.body;
+    const { nombreApp, colorPrimario, colorSecundario, favicon } = req.body;
     const empresa = req.empresa;
 
     if (!empresa) {
@@ -47,7 +57,7 @@ exports.updateBranding = async (req, res) => {
 
     // Validar colores hexadecimales
     const hexRegex = /^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/;
-    
+
     if (colorPrimario && !hexRegex.test(colorPrimario)) {
       return res.status(400).json({
         error: 'colorPrimario debe ser un color hexadecimal válido (ej: #3B82F6)',
@@ -62,20 +72,28 @@ exports.updateBranding = async (req, res) => {
       });
     }
 
-    // Actualizar campos
-    if (nombreApp !== undefined) empresa.branding.nombreApp = nombreApp;
-    if (colorPrimario !== undefined) empresa.branding.colorPrimario = colorPrimario;
-    if (colorSecundario !== undefined) empresa.branding.colorSecundario = colorSecundario;
+    // Leer branding actual y hacer merge
+    const brandingActual = parseBranding(empresa);
+    const brandingNuevo = {
+      ...brandingActual,
+      ...(nombreApp       !== undefined && { nombreApp }),
+      ...(colorPrimario   !== undefined && { colorPrimario }),
+      ...(colorSecundario !== undefined && { colorSecundario }),
+      ...(favicon         !== undefined && { favicon })
+    };
 
-    await empresa.save();
+    // Persistir en PostgreSQL mediante Empresa.update (usa Knex, no Mongoose)
+    await Empresa.update(empresa.id, { branding: brandingNuevo });
 
     res.json({
       exito: true,
       mensaje: 'Branding actualizado exitosamente',
       data: {
-        nombreApp: empresa.branding.nombreApp,
-        colorPrimario: empresa.branding.colorPrimario,
-        colorSecundario: empresa.branding.colorSecundario
+        nombreApp:       brandingNuevo.nombreApp,
+        colorPrimario:   brandingNuevo.colorPrimario,
+        colorSecundario: brandingNuevo.colorSecundario,
+        favicon:         brandingNuevo.favicon,
+        logoUrl:         brandingNuevo.logoUrl
       }
     });
   } catch (error) {
@@ -88,7 +106,7 @@ exports.updateBranding = async (req, res) => {
   }
 };
 
-// POST /api/empresa/logo
+// POST /api/empresa/logo  (multipart: field name = "logoFile")
 exports.uploadLogo = async (req, res) => {
   try {
     if (!req.file) {
@@ -99,7 +117,7 @@ exports.uploadLogo = async (req, res) => {
     }
 
     const empresa = req.empresa;
-    
+
     if (!empresa) {
       return res.status(404).json({
         error: 'Empresa no encontrada',
@@ -107,20 +125,29 @@ exports.uploadLogo = async (req, res) => {
       });
     }
 
-    // Obtener ruta relativa del archivo
+    // Normalizar separadores a "/" para URLs
     const logoUrl = req.file.path.replace(/\\/g, '/');
 
-    // Actualizar logo
-    empresa.branding.logoUrl = logoUrl;
-    await empresa.save();
+    // Hacer merge con el branding actual para no perder otros campos
+    const brandingActual = parseBranding(empresa);
+    const brandingNuevo = { ...brandingActual, logoUrl };
+
+    await Empresa.update(empresa.id, { branding: brandingNuevo });
+
+    // Actualizar storage usado (tamaño del archivo en MB)
+    if (req.file.size > 0) {
+      const mbUsados = Math.ceil(req.file.size / (1024 * 1024));
+      try {
+        await Empresa.incrementarUsado(empresa.empresa_id, 'storage', mbUsados);
+      } catch (e) {
+        console.warn('No se pudo actualizar el contador de storage:', e.message);
+      }
+    }
 
     res.json({
       exito: true,
       mensaje: 'Logo subido exitosamente',
-      logoUrl,
-      data: {
-        logoUrl: empresa.branding.logoUrl
-      }
+      data: { logoUrl }
     });
   } catch (error) {
     console.error('Error en uploadLogo:', error);

@@ -163,9 +163,9 @@ class Empresa {
       // Almacenamiento global
       const almacenamientoGlobal = await db('empresas')
         .select(db.raw(`
-          COALESCE(SUM((plan_config->>'usados')::numeric), 0) as totalUsado,
-          COALESCE(AVG((plan_config->>'usados')::numeric), 0) as promedioPorEmpresa,
-          COALESCE(MAX((plan_config->>'usados')::numeric), 0) as maxUsado
+          COALESCE(SUM((usados->>'storage')::numeric), 0) as "totalUsado",
+          COALESCE(AVG((usados->>'storage')::numeric), 0) as "promedioPorEmpresa",
+          COALESCE(MAX((usados->>'storage')::numeric), 0) as "maxUsado"
         `))
         .first();
 
@@ -220,9 +220,9 @@ class Empresa {
     try {
       const resultado = await db('empresas')
         .select(
-          db.raw('SUM((plan_config->\'usados\')::numeric) as totalUsado'),
-          db.raw('AVG((plan_config->\'usados\')::numeric) as promedioPorEmpresa'),
-          db.raw('MAX((plan_config->\'usados\')::numeric) as maxUsado')
+          db.raw('COALESCE(SUM((usados->>\'storage\')::numeric), 0) as "totalUsado"'),
+          db.raw('COALESCE(AVG((usados->>\'storage\')::numeric), 0) as "promedioPorEmpresa"'),
+          db.raw('COALESCE(MAX((usados->>\'storage\')::numeric), 0) as "maxUsado"')
         )
         .first();
 

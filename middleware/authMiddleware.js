@@ -55,7 +55,10 @@ exports.verifyToken = async (req, res, next) => {
     }
 
     console.log('✅ DEBUG verifyToken - Token válido, usuario activo - Adjuntando al request');
+    // Normalizar: agregar alias camelCase para compatibilidad con todo el código
     req.user = user;
+    req.user.empresaId = user.empresa_id;  // alias para compatibilidad
+    req.user._id = user.id;                // alias para compatibilidad
     next();
   } catch (error) {
     console.error('❌ ERROR verifyToken:', error.message);
@@ -176,8 +179,23 @@ exports.verifyEmpresaActiva = async (req, res, next) => {
     }
     
     try {
-        console.log('🔍 Intentando ejecutar findByEmpresaId...');
-        const empresa = await Empresa.findByEmpresaId(empresaId);
+        console.log('🔍 Intentando buscar empresa por ID numérico o string empresa_id...');
+        let empresa = null;
+        // Intentar buscar por ID primario primero (solo si es numérico válido)
+        const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+        if (isNumeric) {
+          try {
+            const empresaPorId = await Empresa.findById(empresaId);
+            if (empresaPorId) empresa = empresaPorId;
+          } catch (e) {
+            console.warn('Advertencia al buscar empresa por ID numérico:', e.message);
+          }
+        }
+        
+        if (!empresa) {
+          // Si no es numérico o no lo encontró, buscar por empresa_id string (ej. "demo-empresa")
+          empresa = await Empresa.findByEmpresaId(empresaId);
+        }
         console.log('✅ Empresa encontrada:', empresa ? empresa.nombre : 'NO ENCONTRADA');
         
         if (!empresa) {
@@ -231,17 +249,28 @@ exports.verificarLimitesPlan = (recurso) => {
         });
       }
 
-      const limites = empresa.plan.limites;
-      const usados = empresa.usados;
+      // Soporte para Postgres (plan_config) y Mongo (plan)
+      const planConfig = empresa.plan_config 
+        ? (typeof empresa.plan_config === 'string' ? JSON.parse(empresa.plan_config) : empresa.plan_config)
+        : (empresa.plan || {});
+
+      const limites = planConfig.limites || { usuarios: 5, formularios: 10, storage: 100, respuestas: 1000 };
+      
+      const usadosObj = empresa.usados 
+        ? (typeof empresa.usados === 'string' ? JSON.parse(empresa.usados) : empresa.usados)
+        : {};
+
+      const limiteRecurso = limites[recurso] !== undefined ? limites[recurso] : 99999;
+      const usadoRecurso = usadosObj[recurso] !== undefined ? usadosObj[recurso] : 0;
 
       // Verificar si se excedió el límite
-      if (usados[recurso] >= limites[recurso]) {
+      if (usadoRecurso >= limiteRecurso) {
         return res.status(403).json({ 
-          error: `Límite de ${recurso} alcanzado (${limites[recurso]}). Actualice su plan.`,
+          error: `Límite de ${recurso} alcanzado (${limiteRecurso}). Actualice su plan.`,
           code: 'LIMITE_PLAN_EXCEDIDO',
           recurso,
-          limite: limites[recurso],
-          usado: usados[recurso]
+          limite: limiteRecurso,
+          usado: usadoRecurso
         });
       }
 
@@ -249,7 +278,7 @@ exports.verificarLimitesPlan = (recurso) => {
     } catch (error) {
       console.error('Error verificarLimitesPlan:', error);
       return res.status(500).json({ 
-        error: 'Error verificando límites del plan',
+        error: 'Error verificando límites del plan: ' + error.message,
         code: 'VERIFY_LIMITES_ERROR'
       });
     }
@@ -261,7 +290,20 @@ exports.attachEmpresa = async (req, res, next) => {
   try {
     if (!req.user) return next();
 
-    const empresa = await Empresa.findByEmpresaId(req.user.empresaId);
+    const empresaId = req.user.empresaId;
+    let empresa = null;
+    const isNumeric = !isNaN(empresaId) && !isNaN(parseInt(empresaId));
+    if (isNumeric) {
+      try {
+        const empresaPorId = await Empresa.findById(empresaId);
+        if (empresaPorId) empresa = empresaPorId;
+      } catch (e) {
+        console.warn('Advertencia al buscar empresa por ID numérico en attachEmpresa:', e.message);
+      }
+    }
+    if (!empresa) {
+      empresa = await Empresa.findByEmpresaId(empresaId);
+    }
     if (empresa) {
       req.empresa = empresa;
     }

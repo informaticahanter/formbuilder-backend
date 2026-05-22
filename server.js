@@ -3,21 +3,17 @@ global.isPostgres = process.env.USE_POSTGRES === 'postgres';
 
 const path = require('path');
 const express = require('express');
-// const conectarDB = require('./config/db'); // COMENTADO - MIGRACIÓN POSTGRES
 const cors = require('cors');
-require('dotenv').config();
 
 const app = express();
 
-// Conectar a la base de datos
-// conectarDB(); // COMENTADO - MIGRACIÓN POSTGRES COMPLETA
+// Conectar a MongoDB para el sistema de chat y logs
+const conectarDB = require('./config/db');
+conectarDB();
 
-// Modelos MongoDB eliminados - MIGRACIÓN POSTGRES COMPLETA
-// Los modelos PostgreSQL se cargan dinámicamente según feature flags
-
-// Middleware de CORS - Permitir todos los orígenes para producción
+// Middleware de CORS - Permitir todos los orígenes dinámicamente para soporte de credenciales
 app.use(cors({
-    origin: '*',
+    origin: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'x-auth-token', 'Authorization', 'Origin', 'X-Requested-With', 'Accept', 'Access-Control-Allow-Origin'],
     credentials: true,
@@ -28,14 +24,13 @@ app.use(express.json());
 
 // Definir Rutas
 app.use('/api/auth', require('./routes/auth'));
-app.use('/api/usuarios', require('./routes/usuarios')); // Para que el gerente cree empleados
 app.use('/api/usuarios', require('./routes/perfil')); // Rutas de perfil (Contrato v1.0)
+app.use('/api/usuarios', require('./routes/usuarios')); // Para que el gerente cree empleados
 app.use('/api/formularios', require('./routes/formularios'));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/api/respuestas', require('./routes/respuestas'));
+app.use('/api/chat', require('./routes/chat'));
 
-
-// ... dentro de Definir Rutas
 app.use('/api/backoffice', require('./routes/backoffice')); // Nueva ruta para el SuperAdmin
 app.use('/api/market', require('./routes/market'));
 

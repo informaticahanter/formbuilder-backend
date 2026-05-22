@@ -1,91 +1,88 @@
 /**
- * Debug de conexión PostgreSQL
+ * Debug de conexión PostgreSQL - versión corregida
+ *
+ * Este script verifica la conectividad a la base de datos PostgreSQL,
+ * ejecuta una consulta simple y comprueba que el usuario SuperAdmin exista.
+ * Utiliza variables de entorno definidas en el archivo .env del proyecto
+ * (DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME).
  */
-
 require('dotenv').config();
 const { Pool } = require('pg');
 
 async function debugPGConnection() {
   try {
-    console.log('🔍 Debug de conexión PostgreSQL...\n');
+    console.log('🔍 Iniciando debug de conexión PostgreSQL...\n');
 
-    // 1. Probar conexión directa con Pool
+    // 1. Crear pool de conexiones usando variables de entorno
     console.log('1. Creando pool de conexión...');
     const pool = new Pool({
-      host: '192.168.1.75',
-      port: 5432,
-      user: 'postgres',
-      password: 'central',
-      database: 'formbuilder',
+      host: process.env.DB_HOST || 'localhost',
+      port: Number(process.env.DB_PORT) || 5432,
+      user: process.env.DB_USER || 'postgres',
+      password: process.env.DB_PASSWORD || 'central',
+      database: process.env.DB_NAME || 'formbuilder',
       connectionTimeoutMillis: 10000,
-      idleTimeoutMillis: 10000
+      idleTimeoutMillis: 10000,
     });
 
+    // 2. Probar conexión simple
     console.log('2. Probando conexión...');
     const client = await pool.connect();
-    
     console.log('✅ Conexión exitosa a PostgreSQL');
-    console.log('   Host:', '192.168.1.75');
-    console.log('   Port:', 5432);
-    console.log('   Database:', 'formbuilder');
-    console.log('   User:', 'postgres');
-    
-    // 2. Probar query simple
-    console.log('\n3. Probando query simple...');
-    const result = await client.query('SELECT version()');
-    console.log('✅ Query exitoso:');
-    console.log('   PostgreSQL:', result.rows[0].version);
-    
-    // 3. Probar búsqueda de usuario SuperAdmin
-    console.log('\n4. Probando búsqueda de SuperAdmin...');
-    const userResult = await client.query(
+    console.log(`   Host: ${pool.options.host}`);
+    console.log(`   Port: ${pool.options.port}`);
+    console.log(`   Database: ${pool.options.database}`);
+    console.log(`   User: ${pool.options.user}`);
+
+    // 3. Ejecutar query simple
+    console.log('\n3. Ejecutando query simple...');
+    const versionRes = await client.query('SELECT version()');
+    console.log('✅ Versión de PostgreSQL:', versionRes.rows[0].version);
+
+    // 4. Verificar existencia del SuperAdmin
+    console.log('\n4. Verificando SuperAdmin...');
+    const userRes = await client.query(
       'SELECT * FROM users WHERE email = $1',
       ['super@sistema.com']
     );
-    
-    if (userResult.rows.length > 0) {
-      const user = userResult.rows[0];
+    if (userRes.rows.length > 0) {
+      const u = userRes.rows[0];
       console.log('✅ SuperAdmin encontrado:');
-      console.log('   ID:', user.id);
-      console.log('   Email:', user.email);
-      console.log('   Rol:', user.rol);
-      console.log('   Activo:', user.is_active);
+      console.log(`   ID: ${u.id}`);
+      console.log(`   Email: ${u.email}`);
+      console.log(`   Rol: ${u.rol}`);
+      console.log(`   Activo: ${u.is_active}`);
     } else {
-      console.log('❌ SuperAdmin no encontrado');
+      console.warn('⚠️ SuperAdmin no encontrado en la tabla users');
     }
 
-    // 4. Verificar configuración de pg_hba.conf
-    console.log('\n5. Verificando permisos de conexión...');
-    const hbaResult = await client.query(`
-      SELECT 
-        CASE 
-          WHEN pg_hba_file_exists() THEN 'pg_hba.conf existe'
-          ELSE 'pg_hba.conf no encontrado'
-        END as hba_status
-    `);
-    
-    console.log('   Estado pg_hba.conf:', hbaResult.rows[0].hba_status);
+    // 5. Verificar pg_hba.conf (solo muestra si existe la función)
+    console.log('\n5. Verificando pg_hba.conf...');
+    try {
+      const hbaRes = await client.query(`
+        SELECT CASE WHEN pg_hba_file_exists() THEN 'pg_hba.conf existe' ELSE 'pg_hba.conf no encontrado' END AS status
+      `);
+      console.log('   Estado pg_hba.conf:', hbaRes.rows[0].status);
+    } catch (e) {
+      console.warn('⚠️ No se pudo consultar pg_hba.conf (posible versión antigua de PostgreSQL)');
+    }
 
-    // 5. Liberar conexión
+    // 6. Cerrar conexión
     await client.release();
     await pool.end();
-    
+
     console.log('\n🎉 Debug completado');
     console.log('\n📋 Diagnóstico:');
-    console.log('   ✅ Conexión a PostgreSQL funciona');
-    console.log('   ✅ Queries ejecutan correctamente');
-    console.log('   ✅ Usuario SuperAdmin accesible');
-    console.log('   ⚠️ El problema puede estar en pg_hba.conf');
-
-    console.log('\n🔧 Solución recomendada:');
-    console.log('   1. Agregar línea a pg_hba.conf:');
-    console.log('      host    formbuilder    postgres    192.168.1.75/32    md5');
-    console.log('   2. O permitir todas las conexiones (solo para desarrollo):');
-    console.log('      host    all    all    0.0.0.0/0    md5');
-
-  } catch (error) {
-    console.error('\n❌ Error en debug de PostgreSQL:', error.message);
-    console.error('Stack:', error.stack);
+    console.log('   ✅ Conexión y query funcionan');
+    console.log('   ✅ SuperAdmin accesible (si está presente)');
+    console.log('   ⚠️ Revisar pg_hba.conf si hay problemas de acceso externo');
+    console.log('\n🔧 Sugerencia de solución (si corresponde):');
+    console.log('   1. Añadir línea a pg_hba.conf para permitir host:');
+    console.log('      host    formbuilder    postgres    <IP_CLIENTE>/32    md5');
+    console.log('   2. Reiniciar PostgreSQL después de editar pg_hba.conf');
+  } catch (err) {
+    console.error('\n❌ Error durante el debug de PostgreSQL:', err.message);
+    console.error(err.stack);
   } finally {
     process.exit(0);
   }

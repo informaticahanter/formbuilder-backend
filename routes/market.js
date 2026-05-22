@@ -7,13 +7,23 @@ const Formulario = require('../models-pg/Formulario');
 // Obtener todos los formularios disponibles en la tienda
 router.get('/templates', auth, async (req, res) => {
     try {
-        // Buscamos formularios que son plantillas (esPlantilla: true)
-        // Esto incluye formularios creados por superadmin con esPlantilla: true
-        const templates = await Formulario.find({ esPlantilla: true, isDeleted: { $ne: true } })
-            .sort({ createdAt: -1 });
+        // En PostgreSQL/Knex: Formulario.findPlantillas()
+        const templates = await Formulario.findPlantillas();
         
         console.log('📚 Templates encontrados:', templates.length);
-        res.json(templates);
+        const formattedTemplates = templates.map(t => ({
+            _id: t.id,
+            id: t.id,
+            titulo: t.titulo,
+            descripcion: t.descripcion,
+            campos: t.campos,
+            empresaId: t.empresa_id,
+            esPlantilla: t.es_plantilla,
+            categoria: t.categoria,
+            activo: t.activo,
+            createdAt: t.created_at
+        }));
+        res.json(formattedTemplates);
     } catch (err) {
         console.error('❌ Error cargando templates:', err);
         res.status(500).json({ error: 'Error al cargar la tienda' });
@@ -29,23 +39,23 @@ router.post('/instalar/:id', auth, async (req, res) => {
             return res.status(404).json({ error: 'Plantilla no encontrada' });
         }
         
-        if (!plantilla.esPlantilla) {
+        if (!plantilla.es_plantilla) {
             return res.status(400).json({ error: 'Este formulario no es una plantilla' });
         }
         
         // Creamos una COPIA exacta pero con el empresaId del gerente actual
-        const nuevoForm = new Formulario({
+        const nuevoForm = await Formulario.create({
             titulo: plantilla.titulo,
             descripcion: plantilla.descripcion,
-            campos: plantilla.campos,
-            empresaId: req.user.empresaId, // El ID de la empresa que lo descarga
+            campos: typeof plantilla.campos === 'string' ? JSON.parse(plantilla.campos) : plantilla.campos,
+            empresaId: req.user.empresa_id || req.user.empresaId, // El ID de la empresa que lo descarga (slug o ID)
             esPlantilla: false,
             categoria: plantilla.categoria,
-            activo: true
+            activo: true,
+            creadoPor: req.user.id
         });
 
-        await nuevoForm.save();
-        console.log('✅ Plantilla instalada para empresa:', req.user.empresaId);
+        console.log('✅ Plantilla instalada para empresa:', req.user.empresa_id || req.user.empresaId);
         res.json({ msg: 'Formulario instalado en tu panel', formulario: nuevoForm });
     } catch (err) {
         console.error('❌ Error instalando plantilla:', err);
